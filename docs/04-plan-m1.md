@@ -29,28 +29,28 @@ M1-11 (CI) after M1-03 and M1-06
 4. Verify: docker compose config is valid and redis becomes healthy.
 
 ### M1-02 Gateway skeleton
-1. Generate a Spring Boot 3 project (Java 21, Web, Actuator or plain controllers, Spring Data Redis).
+1. Create a Go module (Go 1.23+) in gateway/ using net/http and the go-redis v9 client.
 2. Add /healthz and /readyz. Readiness runs a Redis PING with a short timeout.
 3. Add the webhook controller returning 501.
-4. Dockerfile: multi-stage build, non-root user.
+4. Dockerfile: multi-stage build that produces a static binary and runs it as a non-root user in a minimal image.
 5. Tests: readiness with Redis up and down.
 
 ### M1-03 HMAC verification
-1. Read the raw body as bytes (do not let a JSON mapper consume it first).
-2. Implement verify(secret, body, header) using HmacSHA256 and MessageDigest.isEqual.
+1. Read the raw body with io.ReadAll and verify it before any JSON decoding.
+2. Implement verify(secret, body, header) using crypto/hmac, crypto/sha256 and hmac.Equal for the constant-time compare.
 3. Return 401 before any parsing on failure.
 4. Tests: the five cases from the ticket.
 
 ### M1-04 Filtering and mapping
 1. Parse only after the signature passes.
 2. Implement the filter order from the spec: event type, action, draft, required fields.
-3. Add recorded payload fixtures under gateway/src/test/resources (remove any real personal data).
+3. Add recorded payload fixtures under gateway/testdata (remove any real personal data).
 4. Table-driven tests for each outcome and status code.
 
 ### M1-05 Idempotent enqueue
 1. Add a QueueClient with enqueue(job) using SET NX EX then XADD.
 2. On XADD failure, delete the dedupe key and surface 503.
-3. Integration tests with a Testcontainers Redis: duplicate delivery, Redis down, normal path.
+3. Integration tests with a testcontainers-go Redis: duplicate delivery, Redis down, normal path.
 
 ### M1-06 Worker loop
 1. Create the consumer group if it does not exist (ignore the BUSYGROUP error).
@@ -84,7 +84,7 @@ M1-11 (CI) after M1-03 and M1-06
 3. Run it twice in a row to confirm duplicate handling.
 
 ### M1-11 CI
-1. Workflow with a gateway job (Java 21, Maven or Gradle test) and a worker job (Python 3.12, pytest).
+1. Workflow with a gateway job (Go 1.23, go vet and go test) and a worker job (Python 3.12, pytest).
 2. Run on push and pull_request. Cache dependencies.
 3. Add the status badge to the README.
 
