@@ -40,7 +40,7 @@ Pull requests wait for human review, and small mistakes (missing error handling,
 
 ## Constraints
 
-- Java 21 with Spring Boot for the gateway. Python 3.12 for the worker.
+- Go (1.23 or newer) for the gateway. Python 3.12 for the worker.
 - Redis Streams as the queue in Milestone 1.
 - No secrets in the repo. All configuration comes from environment variables.
 - The Anthropic API key is optional in tests: a stub reviewer is used when no key is set.
