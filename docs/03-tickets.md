@@ -24,7 +24,7 @@ Create folders gateway/, worker/, scripts/ and a docker-compose.yml with redis, 
 - Done when: docker compose up starts all three containers and they report healthy or running.
 
 ### M1-02 Gateway skeleton
-Spring Boot 21 project with GET /healthz, GET /readyz (Redis PING) and a POST /webhooks/github that returns 501 for now.
+Go module (net/http and go-redis) with GET /healthz, GET /readyz (Redis PING) and a POST /webhooks/github that returns 501 for now.
 - Done when: /healthz returns 200, /readyz returns 503 with Redis stopped and 200 with it running.
 
 ### M1-03 HMAC verification
@@ -37,7 +37,7 @@ Ignore non-pull_request events, ignored actions and drafts. Map a valid payload 
 
 ### M1-05 Idempotent enqueue
 SET NX dedupe key with 24 hour expiry, then XADD to reviews:jobs. If XADD fails, remove the dedupe key and return 503.
-- Done when: integration tests (Testcontainers Redis) show one entry for a repeated delivery ID, and 503 with Redis down and no dedupe key left behind.
+- Done when: integration tests (testcontainers-go Redis) show one entry for a repeated delivery ID, and 503 with Redis down and no dedupe key left behind.
 
 ### M1-06 Worker consumer loop
 XREADGROUP loop, XACK after success, XAUTOCLAIM for messages idle over 60 seconds, dead-letter after 3 attempts with the error text.
