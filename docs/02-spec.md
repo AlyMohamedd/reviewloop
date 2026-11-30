@@ -6,7 +6,7 @@ Stage 2 of the AI SDLC: the behavior, contracts and acceptance criteria, written
 
 | Component | Tech | Responsibility |
 |---|---|---|
-| gateway | Java 21, Spring Boot | Receive webhooks, verify, filter, dedupe, enqueue |
+| gateway | Go 1.23+, net/http, go-redis | Receive webhooks, verify, filter, dedupe, enqueue |
 | queue | Redis 7 Streams | Durable job queue with consumer groups |
 | worker | Python 3.12 | Consume jobs, fetch diff, review, post comment |
 
