@@ -18,7 +18,7 @@ This repo follows the Anthropic AI Software Development Life Cycle. Every stage 
 ## Milestone 1 architecture
 
 ~~~
-GitHub --webhook--> Gateway (Java, Spring Boot)
+GitHub --webhook--> Gateway (Go)
                       | verify HMAC signature, filter events, dedupe by delivery ID
                       v
                 Redis Streams (reviews:jobs)
