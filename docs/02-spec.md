@@ -1,0 +1,110 @@
+# 02 Spec: Milestone 1
+
+Stage 2 of the AI SDLC: the behavior, contracts and acceptance criteria, written precisely enough to build and test against. Scope: gateway, queue and one worker, running locally in Docker Compose.
+
+## Components
+
+| Component | Tech | Responsibility |
+|---|---|---|
+| gateway | Java 21, Spring Boot | Receive webhooks, verify, filter, dedupe, enqueue |
+| queue | Redis 7 Streams | Durable job queue with consumer groups |
+| worker | Python 3.12 | Consume jobs, fetch diff, review, post comment |
+
+## Gateway behavior
+
+### POST /webhooks/github
+
+Headers used: X-GitHub-Event, X-GitHub-Delivery, X-Hub-Signature-256.
+
+1. Read the raw request body bytes.
+2. Verify X-Hub-Signature-256 as "sha256=" followed by the hex HMAC-SHA256 of the raw body using the configured webhook secret. Compare in constant time. A missing or wrong signature returns **401** and nothing is enqueued.
+3. If X-GitHub-Event is not "pull_request", return **200** with body {"status":"ignored"}.
+4. If the action is not one of opened, synchronize, reopened or ready_for_review, return **200** ignored.
+5. If the pull request is a draft, return **200** ignored.
+6. Malformed JSON or missing required fields returns **400**.
+7. Dedupe: set the Redis key "dedupe:<delivery-id>" with SET NX and a 24 hour expiry. If the key already exists, return **200** with {"status":"duplicate"}.
+8. Add a job to the stream "reviews:jobs" and return **202** with {"status":"queued"}.
+9. If Redis is unavailable, return **503** and do not leave a dedupe key behind.
+
+The gateway never calls GitHub or Claude. It must acknowledge the webhook quickly. Target: under 100 ms at the 95th percentile on a local machine.
+
+### GET /healthz
+
+Returns 200 when the process is up. GET /readyz returns 200 only if Redis answers a PING, otherwise 503.
+
+## Job contract
+
+Stream entries have one field, "payload", holding JSON:
+
+~~~
+{
+  "delivery_id": "uuid-from-header",
+  "repo": "owner/name",
+  "pr_number": 42,
+  "head_sha": "40-char sha",
+  "action": "opened",
+  "enqueued_at": "2026-12-01T15:04:05Z"
+}
+~~~
+
+## Worker behavior
+
+1. Join consumer group "reviewers" on "reviews:jobs" (create it if missing) and read with XREADGROUP.
+2. Fetch the pull-request diff from the GitHub REST API using the token in GITHUB_TOKEN. If the diff is larger than 200 KB, keep whole files until the cap is reached and record in the review that it was truncated.
+3. Call the reviewer (see below) and validate the result against the review schema. If the result is not valid JSON for the schema, retry the call once.
+4. Post one summary comment on the pull request, or only log it when REVIEW_DRY_RUN is "true" (the default).
+5. XACK the message only after the comment is posted or logged.
+6. On any failure, leave the message unacknowledged. A reclaim step (XAUTOCLAIM, idle over 60 seconds) redelivers it. After 3 delivery attempts the job is copied to the stream "reviews:dead" with the error text and then acknowledged.
+
+### Reviewer interface
+
+One function: review(diff_text, metadata) returning a review result. Two implementations:
+
+- **StubReviewer**: returns a fixed result. Used when ANTHROPIC_API_KEY is not set and in tests.
+- **ClaudeReviewer**: calls the Anthropic Messages API with a prompt asking for JSON only.
+
+### Review schema
+
+~~~
+{
+  "summary": "string, at most 600 characters",
+  "truncated": false,
+  "findings": [
+    {
+      "file": "path/in/repo.py",
+      "line": 17,
+      "severity": "info | warning | error",
+      "comment": "string, at most 400 characters"
+    }
+  ]
+}
+~~~
+
+## Configuration (environment variables)
+
+| Variable | Used by | Meaning |
+|---|---|---|
+| WEBHOOK_SECRET | gateway | Shared HMAC secret |
+| REDIS_URL | both | Redis connection URL |
+| GITHUB_TOKEN | worker | Token with pull-request read and comment access |
+| ANTHROPIC_API_KEY | worker | Optional. Stub reviewer is used if unset |
+| REVIEW_DRY_RUN | worker | "true" by default. Set "false" to post comments |
+
+## Non-functional requirements
+
+- Structured JSON logs. Every log line for a job carries delivery_id.
+- No secrets in logs or in the repo.
+- docker compose up starts everything. A second command runs the smoke test.
+- Automated tests run in CI on every push.
+
+## Acceptance criteria
+
+1. A correctly signed pull_request webhook returns 202 and creates exactly one stream entry.
+2. A wrong or missing signature returns 401 and creates no entry.
+3. The same delivery ID sent twice creates one entry and the second response is "duplicate".
+4. Non-pull_request events, ignored actions and draft pull requests return 200 and create no entry.
+5. With Redis stopped, the webhook returns 503.
+6. The worker processes a queued job end to end with the stub reviewer and logs the review in dry-run mode.
+7. Killing the worker mid-job does not lose the job: it is redelivered and completed.
+8. A job that always fails is moved to "reviews:dead" after 3 attempts.
+9. The smoke test sends a recorded signed webhook and observes the review log line within 30 seconds.
