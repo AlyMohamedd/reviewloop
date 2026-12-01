@@ -1,0 +1,24 @@
+# Secrets and local config
+.env
+
+# Go
+gateway/bin/
+*.test
+coverage.out
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+.pytest_cache/
+
+# Editors and OS
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
+
+# Claude Code local settings and overnight run logs
+.claude/settings.local.json
+logs/
+worker/.venv/
