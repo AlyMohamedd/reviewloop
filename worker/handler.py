@@ -11,7 +11,7 @@ import logging
 import os
 import time
 
-from comment_poster import is_dry_run, publish_review
+from comment_poster import find_posted_comment, is_dry_run, publish_review
 from diff_fetcher import API_URL, Diff, fetch_diff
 from reviewer import ReviewMetadata
 from sample_diff import SAMPLE_DIFF
@@ -43,6 +43,17 @@ def get_diff(job, *, base_url=API_URL):
 
 def handle_job(job, *, reviewer, base_url=API_URL):
     deadline = time.monotonic() + JOB_DEADLINE
+    # First, so that a retry after a lost reply or a lost acknowledgement costs
+    # no diff fetch and no Claude call. Nothing in dry run. Raises if GitHub cannot
+    # say, as posting then might duplicate.
+    comment_id = find_posted_comment(job, base_url=base_url)
+    if comment_id is not None:
+        log.info(
+            "already posted: the review comment for this head commit exists, so the job "
+            "is acknowledged without a review",
+            extra={"repo": job.repo, "pr_number": job.pr_number, "head_sha": job.head_sha,
+                   "comment_id": comment_id})
+        return
     diff = get_diff(job, base_url=base_url)
     # Sizes only: the diff is the repository's source code.
     log.info(

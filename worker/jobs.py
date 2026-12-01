@@ -25,6 +25,11 @@ class Job:
     enqueued_at: str
 
 
+def is_valid_sha(value):
+    """Whether value is a full 40 digit commit SHA."""
+    return _SHA.fullmatch(value) is not None
+
+
 def is_valid_repo(name):
     """Whether name is an "owner/name" that is safe to put in a URL path."""
     return _REPO.fullmatch(name) is not None

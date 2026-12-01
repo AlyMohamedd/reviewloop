@@ -210,7 +210,7 @@ def test_dry_run_logs_the_body_and_makes_no_request(monkeypatch, caplog, no_netw
 
     [line] = [r for r in caplog.records if r.getMessage() == DRY_RUN_MESSAGE]
     assert DRY_RUN_MESSAGE == "dry run: review comment not posted"
-    assert line.body == format_comment(review)
+    assert line.body == format_comment(review, Job(**job_payload()))
     assert (line.repo, line.pr_number) == ("octo-org/example", 42)
     assert (line.reviewer, line.findings, line.truncated, line.sample) == (
         "claude", 1, False, False)
@@ -226,7 +226,7 @@ def test_live_posts_the_comment_to_the_issue_comments_endpoint(live, github, cap
 
     [(path, headers, body)] = github.posts
     assert path == "/repos/octo-org/example/issues/42/comments"
-    assert json.loads(body) == {"body": format_comment(review)}
+    assert json.loads(body) == {"body": format_comment(review, Job(**job_payload()))}
     assert headers["authorization"] == f"Bearer {TOKEN}"
     assert headers["accept"] == "application/vnd.github+json"
     assert headers["content-type"] == "application/json"
