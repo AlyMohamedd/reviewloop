@@ -1,0 +1,3 @@
+# Scripts and the recorded payload are sent or run byte for byte: keep LF.
+*.sh text eol=lf
+scripts/fixtures/*.json text eol=lf
