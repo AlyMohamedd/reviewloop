@@ -128,6 +128,36 @@ class _WholeFiles:
         self._size = 0
 
 
+def bearer_auth(token):
+    """The `auth` argument of a GitHub request. An empty token sends no
+    credentials. Raises ValueError, without the value, for an impossible token."""
+    token = token.strip()
+    # Checked here because the HTTP library's error would quote the value.
+    if not _TOKEN.fullmatch(token):
+        raise ValueError("GITHUB_TOKEN contains characters that a token cannot have")
+
+    def authorize(request):
+        # Passed as `auth` even without a token, so that requests never takes
+        # credentials from a netrc file.
+        if token:
+            request.headers["Authorization"] = f"Bearer {token}"
+        return request
+
+    return authorize
+
+
+def rate_limit_headers(response):
+    """The rate-limit headers of a response that refuses a request because of a
+    rate limit, or None for any other response."""
+    limits = {name: response.headers[header][:40]
+              for name, header in _RATE_LIMIT_HEADERS.items() if header in response.headers}
+    status = response.status_code
+    if status == 429 or (status == 403 and (
+            "retry_after" in limits or limits.get("ratelimit_remaining") == "0")):
+        return limits
+    return None
+
+
 def fetch_diff(repo, pr_number, token, *, base_url=API_URL, cap=MAX_DIFF_BYTES,
                max_read=MAX_READ_BYTES, connect_timeout=CONNECT_TIMEOUT,
                read_timeout=READ_TIMEOUT, deadline=DEADLINE):
@@ -137,17 +167,10 @@ def fetch_diff(repo, pr_number, token, *, base_url=API_URL, cap=MAX_DIFF_BYTES,
         raise DiffFetchError("invalid repository name")
     if type(pr_number) is not int or pr_number <= 0:
         raise DiffFetchError("invalid pull request number")
-    token = token.strip()
-    if not _TOKEN.fullmatch(token):
-        # Checked here because the HTTP library's error would quote the value.
-        raise DiffFetchError("GITHUB_TOKEN contains characters that a token cannot have")
-
-    def authorize(request):
-        # Passed as `auth` even without a token, so that requests never takes
-        # credentials from a netrc file.
-        if token:
-            request.headers["Authorization"] = f"Bearer {token}"
-        return request
+    try:
+        auth = bearer_auth(token)
+    except ValueError as exc:
+        raise DiffFetchError(str(exc)) from None
 
     give_up_at = time.monotonic() + deadline
     try:
@@ -155,7 +178,7 @@ def fetch_diff(repo, pr_number, token, *, base_url=API_URL, cap=MAX_DIFF_BYTES,
             f"{base_url}/repos/{repo}/pulls/{pr_number}",
             headers={"Accept": DIFF_MEDIA_TYPE, "X-GitHub-Api-Version": API_VERSION,
                      "User-Agent": "reviewloop-worker"},
-            auth=authorize,
+            auth=auth,
             timeout=(connect_timeout, read_timeout),
             # The token goes to the API URL above and nowhere else.
             allow_redirects=False,
@@ -182,10 +205,8 @@ def _check_response(response):
     """Raise unless the response is a successful diff."""
     status = response.status_code
     if status != 200:
-        limits = {name: response.headers[header][:40]
-                  for name, header in _RATE_LIMIT_HEADERS.items() if header in response.headers}
-        if status == 429 or (status == 403 and (
-                "retry_after" in limits or limits.get("ratelimit_remaining") == "0")):
+        limits = rate_limit_headers(response)
+        if limits is not None:
             log.warning("github rate limit reached", extra={"status": status, **limits})
             details = "".join(f" {name}={value}" for name, value in limits.items())
             raise RateLimited(f"GitHub rate limit reached: HTTP {status}{details}")
