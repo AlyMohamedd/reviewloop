@@ -1,6 +1,7 @@
-"""The job handler: where the diff comes from, the review, and failures reaching
-the queue."""
+"""The job handler: where the diff comes from, the review, the comment, and
+failures reaching the queue."""
 
+import json
 import logging
 from functools import partial
 from types import SimpleNamespace
@@ -8,6 +9,7 @@ from types import SimpleNamespace
 import pytest
 import requests
 
+import comment_poster
 import handler
 from conftest import (Running, add_job, dead_entries, job_payload, make_consumer, pending,
                       wait_until)
@@ -37,7 +39,8 @@ def set_environment(monkeypatch, dry_run, token):
             monkeypatch.setenv(name, value)
 
 
-@pytest.mark.parametrize("dry_run", [None, "", "true", "TRUE", " true "])
+# Only "false" leaves dry run, so a typo is a dry run too.
+@pytest.mark.parametrize("dry_run", [None, "", "true", "TRUE", " true ", "0", "no", "ture"])
 @pytest.mark.parametrize("token", [None, "", "  "])
 def test_dry_run_without_a_token_uses_the_sample_diff(
         monkeypatch, caplog, no_network, dry_run, token):
@@ -64,11 +67,7 @@ def test_the_sample_diff_is_an_obvious_sample():
     ("true", "a-test-token"),
     ("false", "a-test-token"),
     ("false", None),
-    ("False", ""),
-    # Anything that is not clearly dry run counts as live here.
-    ("0", None),
-    ("no", None),
-    ("ture", None),
+    (" False ", ""),
 ])
 def test_a_token_or_live_mode_fetches_from_github(monkeypatch, github, dry_run, token):
     set_environment(monkeypatch, dry_run, token)
@@ -182,7 +181,7 @@ def test_the_reviewer_gets_the_diff_the_job_and_the_deadline(monkeypatch, github
         job.repo, job.pr_number, job.head_sha)
     assert (metadata.truncated, metadata.sample) == (True, False)
     assert metadata.deadline == 500.0 + handler.JOB_DEADLINE
-    [ready] = [r for r in caplog.records if r.getMessage().startswith("review ready")]
+    [ready] = [r for r in caplog.records if r.getMessage() == "review ready"]
     assert (ready.reviewer, ready.findings, ready.truncated, ready.sample) == (
         "stub", 0, True, False)
 
@@ -192,7 +191,7 @@ def test_a_sample_review_stays_marked_as_a_sample(no_network, caplog):
 
     STUBBED(Job(**job_payload()))
 
-    [ready] = [r for r in caplog.records if r.getMessage().startswith("review ready")]
+    [ready] = [r for r in caplog.records if r.getMessage() == "review ready"]
     assert ready.sample is True
 
 
@@ -220,4 +219,103 @@ def test_a_job_succeeds_on_a_later_attempt_when_claude_recovers(client, no_netwo
         wait_until(lambda: "job completed" in caplog.messages, message="completion")
 
     assert len(fake.calls) == 3
+    assert not pending(client) and dead_entries(client) == []
+
+
+def comments(caplog):
+    return [r for r in caplog.records if r.getMessage() == comment_poster.DRY_RUN_MESSAGE]
+
+
+@pytest.mark.parametrize("dry_run", [None, "true", "no"])
+def test_a_dry_run_job_logs_the_comment_and_posts_nothing(
+        client, monkeypatch, github, caplog, dry_run):
+    caplog.set_level(logging.INFO)
+    set_environment(monkeypatch, dry_run, "a-test-token")
+    github.reply = Reply(body=DIFF)
+    _, job = add_job(client)
+
+    with Running(make_consumer(client, partial(STUBBED, base_url=github.url))):
+        wait_until(lambda: "job completed" in caplog.messages, message="completion")
+
+    assert github.posts == []
+    [line] = comments(caplog)
+    assert "Stub review" in line.body
+    assert line.delivery_id == job["delivery_id"]
+    # Logged before the job is acknowledged.
+    messages = caplog.messages
+    assert messages.index(comment_poster.DRY_RUN_MESSAGE) < messages.index("job completed")
+    assert not pending(client)
+
+
+def test_the_default_setup_logs_a_marked_sample_comment(client, caplog, no_network):
+    caplog.set_level(logging.INFO)
+    add_job(client)
+
+    with Running(make_consumer(client, STUBBED)):
+        wait_until(lambda: "job completed" in caplog.messages, message="completion")
+
+    [line] = comments(caplog)
+    assert line.sample is True
+    assert "built-in sample diff" in line.body
+
+
+def test_a_live_job_posts_one_comment_then_acknowledges(client, monkeypatch, github, caplog):
+    caplog.set_level(logging.INFO)
+    set_environment(monkeypatch, "false", "a-test-token")
+    github.reply = Reply(body=DIFF)
+    add_job(client)
+    pending_after_post = []
+    original = comment_poster.post_comment
+
+    def observed(*args, **kwargs):
+        original(*args, **kwargs)
+        pending_after_post.append(len(pending(client)))
+
+    monkeypatch.setattr(comment_poster, "post_comment", observed)
+
+    with Running(make_consumer(client, partial(STUBBED, base_url=github.url))):
+        wait_until(lambda: "job completed" in caplog.messages, message="completion")
+
+    [(path, _, body)] = github.posts
+    assert path == "/repos/octo-org/example/issues/42/comments"
+    assert "Stub review" in json.loads(body)["body"]
+    assert pending_after_post == [1]  # not yet acknowledged
+    assert not pending(client) and dead_entries(client) == []
+    assert comments(caplog) == []
+
+
+def test_a_failing_post_is_retried_then_dead_lettered(client, monkeypatch, github, caplog):
+    caplog.set_level(logging.INFO)
+    set_environment(monkeypatch, "false", "a-test-token")
+    github.reply = Reply(body=DIFF)
+    github.post_reply = Reply(status=502)
+    add_job(client)
+
+    with Running(make_consumer(client, partial(STUBBED, base_url=github.url))):
+        [dead] = wait_until(lambda: dead_entries(client), message="dead letter")
+
+    assert b"502" in dead[b"error"]
+    assert b"a-test-token" not in dead[b"error"]
+    assert len(github.posts) == 3
+    assert not pending(client)
+    assert "job completed" not in caplog.messages
+
+
+def test_a_job_posts_once_github_recovers(client, monkeypatch, github, caplog):
+    caplog.set_level(logging.INFO)
+    set_environment(monkeypatch, "false", "a-test-token")
+    github.reply = Reply(body=DIFF)
+    github.post_reply = Reply(status=503)
+    add_job(client)
+
+    def run(job):
+        try:
+            STUBBED(job, base_url=github.url)
+        finally:
+            github.post_reply = Reply(status=201)
+
+    with Running(make_consumer(client, run)):
+        wait_until(lambda: "job completed" in caplog.messages, message="completion")
+
+    assert len(github.posts) == 2  # the refused one and the accepted one
     assert not pending(client) and dead_entries(client) == []

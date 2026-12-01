@@ -18,11 +18,14 @@ class Reply:
 
 
 class MockGitHub:
-    """Serves `reply` to every GET and records what was asked."""
+    """Serves `reply` to every GET and `post_reply` to every POST, and records
+    what was asked."""
 
     def __init__(self):
         self.reply = Reply()
-        self.requests = []  # (path, headers with lower-case names)
+        self.requests = []  # GETs: (path, headers with lower-case names)
+        self.post_reply = Reply(status=201, body=b'{"id": 1}', content_type="application/json")
+        self.posts = []  # (path, headers with lower-case names, body bytes)
         self._closing = threading.Event()
         mock = self
 
@@ -38,6 +41,16 @@ class MockGitHub:
                 self.close_connection = True
                 try:
                     mock._send(self, mock.reply)
+                except OSError:
+                    pass  # the client gave up
+
+            def do_POST(self):
+                headers = {name.lower(): value for name, value in self.headers.items()}
+                body = self.rfile.read(int(headers.get("content-length", 0)))
+                mock.posts.append((self.path, headers, body))
+                self.close_connection = True
+                try:
+                    mock._send(self, mock.post_reply)
                 except OSError:
                     pass  # the client gave up
 
