@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"time"
 
 	"github.com/redis/go-redis/v9"
 )
@@ -17,6 +18,13 @@ func newRedisClient(url string) (*redis.Client, error) {
 	}
 	// Apply request deadlines to reads and writes, not only to dialing.
 	opts.ContextTimeoutEnabled = true
+	// No command retries: if a reply is lost after Redis ran the enqueue, a
+	// retry would report the job it just queued as a duplicate. GitHub can
+	// redeliver instead.
+	opts.MaxRetries = -1
+	// A dial outlives the request that started it, so keep it short too.
+	opts.DialTimeout = time.Second
+	opts.DialerRetries = 1
 	return redis.NewClient(opts), nil
 }
 

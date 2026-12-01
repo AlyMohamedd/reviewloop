@@ -63,8 +63,8 @@ func TestWebhookFiltering(t *testing.T) {
 	const (
 		ignored    = `{"status":"ignored"}`
 		badRequest = `{"status":"bad_request"}`
-		// Enqueueing arrives in M1-05.
-		accepted = `{"status":"not_implemented"}`
+		// A reviewable pull request is queued.
+		accepted = queuedBody
 	)
 	opened := fixture(t, "pull_request.opened")
 
@@ -79,7 +79,7 @@ func TestWebhookFiltering(t *testing.T) {
 	pr := func(name, body string, code int, want string) testCase {
 		return testCase{name, "pull_request", "delivery-123", body, code, want}
 	}
-	ok := func(name, body string) testCase { return pr(name, body, http.StatusNotImplemented, accepted) }
+	ok := func(name, body string) testCase { return pr(name, body, http.StatusAccepted, accepted) }
 	skip := func(name, body string) testCase { return pr(name, body, http.StatusOK, ignored) }
 	bad := func(name, body string) testCase { return pr(name, body, http.StatusBadRequest, badRequest) }
 
@@ -154,7 +154,7 @@ func TestWebhookFiltering(t *testing.T) {
 			}
 			req.Header.Set("X-Hub-Signature-256", sign(testSecret, tt.body))
 			rec := httptest.NewRecorder()
-			newHandler(fakePinger{}, []byte(testSecret)).ServeHTTP(rec, req)
+			newHandler(fakePinger{}, &fakeQueue{}, []byte(testSecret)).ServeHTTP(rec, req)
 
 			if rec.Code != tt.wantCode {
 				t.Fatalf("status = %d, want %d; log: %s", rec.Code, tt.wantCode, logs)

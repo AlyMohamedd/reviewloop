@@ -35,7 +35,7 @@ func TestRoutes(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			handler := newHandler(fakePinger{tt.redisErr}, []byte(testSecret))
+			handler := newHandler(fakePinger{tt.redisErr}, &fakeQueue{}, []byte(testSecret))
 			rec := httptest.NewRecorder()
 			handler.ServeHTTP(rec, httptest.NewRequest(tt.method, tt.path, strings.NewReader("{}")))
 
