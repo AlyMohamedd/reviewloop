@@ -1,3 +1,14 @@
-# PLACEHOLDER for ticket M1-01. Replaced in M1-02 with a multi-stage Go build.
-FROM alpine:3.20
-CMD ["sh", "-c", "echo 'gateway placeholder: implemented in M1-02' && sleep infinity"]
+# Keep the Go version in step with the "go" line in go.mod.
+FROM golang:1.26-alpine AS build
+WORKDIR /src
+COPY go.mod go.sum ./
+RUN go mod download
+COPY *.go ./
+RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/gateway .
+
+# Alpine rather than scratch so the compose health check can use wget.
+FROM alpine:3.22
+COPY --from=build /out/gateway /usr/local/bin/gateway
+USER 10001:10001
+EXPOSE 8080
+ENTRYPOINT ["gateway"]
