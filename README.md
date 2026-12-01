@@ -1,5 +1,7 @@
 # ReviewLoop
 
+[![CI](https://github.com/AlyMohamedd/reviewloop/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/AlyMohamedd/reviewloop/actions/workflows/ci.yml)
+
 A cloud-native AI pull-request review service. A GitHub App receives pull-request webhooks, queues the work, has Claude review each diff, and posts the review back to the pull request.
 
 **Status:** Milestone 1 is specified and ticketed. Nothing is built yet.
