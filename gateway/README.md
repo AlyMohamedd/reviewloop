@@ -10,7 +10,7 @@ The gateway listens on port 8080 and reads `REDIS_URL`, `REDIS_PASSWORD` (used w
 
 - `GET /healthz`: 200 while the process is up.
 - `GET /readyz`: 200 if Redis answers a PING, otherwise 503.
-- `POST /webhooks/github`: 401 unless `X-Hub-Signature-256` matches the raw body; 413 if the body is over 25 MiB. Correctly signed requests then get 200 `ignored` for other events, other actions and drafts, 400 for a malformed payload or a missing required field (including `X-GitHub-Delivery`), and for a reviewable pull request 202 `queued` (one entry added to the `reviews:jobs` stream), 200 `duplicate` if the delivery ID was seen in the last 24 hours, or 503 if Redis cannot take the job within 2 seconds. The GitHub webhook content type must be `application/json`.
+- `POST /webhooks/github`: 401 unless `X-Hub-Signature-256` matches the raw body; 413 if the body is over 25 MiB; 503 `busy` (with `Retry-After: 1`) if too many request bodies are being read at that moment (see the README, "Gateway limits"). Correctly signed requests then get 200 `ignored` for other events, other actions and drafts, 400 for a malformed payload or a missing required field (including `X-GitHub-Delivery`), and for a reviewable pull request 202 `queued` (one entry added to the `reviews:jobs` stream), 200 `duplicate` if the delivery ID was seen in the last 24 hours, or 503 if Redis cannot take the job within 2 seconds. The GitHub webhook content type must be `application/json`.
 
 The dedupe key and the stream entry are written by one Lua script, so one is never stored without the other. This needs a single Redis server, not Redis Cluster.
 
