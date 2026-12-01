@@ -94,6 +94,8 @@ echo "ok"
 
 echo "== first run right after up =="
 up
+# Redis keeps its data between runs of this test (the project's volume stays).
+baseline=$(stream_length)
 run_smoke
 expect_pass
 expect_hidden "$secret"
@@ -106,7 +108,7 @@ run_smoke
 expect_pass
 second=$(delivery_of)
 [ -n "$first" ] && [ "$first" != "$second" ] || fail "delivery IDs not unique: '$first' '$second'"
-[ "$(stream_length)" = 2 ] || fail "expected one job per run"
+[ "$(stream_length)" = $((baseline + 2)) ] || fail "expected one job per run"
 logs=$(docker compose logs --no-color --no-log-prefix worker)
 for id in "$first" "$second"; do
   count=$(printf '%s\n' "$logs" | grep -F '"msg": "dry run: review comment not posted"' |
