@@ -5,10 +5,12 @@ import os
 import signal
 import socket
 import sys
+from functools import partial
 
 from consumer import Consumer, Stop, connect
 from handler import handle_job
 from logs import setup_logging
+from reviewer import make_reviewer
 
 log = logging.getLogger("worker")
 
@@ -32,7 +34,8 @@ def main():
     install_signal_handlers(stop)
     name = f"{socket.gethostname()}-{os.getpid()}"
     log.info("worker started", extra={"consumer": name})
-    Consumer(client, handle_job, name).run(stop)
+    handler = partial(handle_job, reviewer=make_reviewer())
+    Consumer(client, handler, name).run(stop)
     client.close()
     log.info("worker stopped")
     return 0

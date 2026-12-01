@@ -26,7 +26,9 @@ CLAIM_IDLE_MS = 200
 def clean_environment(monkeypatch):
     """Keep the developer's credentials and settings out of the tests and the
     processes they start, so that no test can reach a real API with them."""
-    for name in ("GITHUB_TOKEN", "ANTHROPIC_API_KEY", "REVIEW_DRY_RUN", "NETRC"):
+    for name in ("GITHUB_TOKEN", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN",
+                 "ANTHROPIC_BASE_URL", "ANTHROPIC_LOG", "ANTHROPIC_CUSTOM_HEADERS",
+                 "REVIEW_DRY_RUN", "NETRC"):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("NO_PROXY", "127.0.0.1,localhost")
 
