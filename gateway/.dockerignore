@@ -1,0 +1,5 @@
+# Only the module files and non-test sources are needed to build.
+*_test.go
+testdata/
+bin/
+README.md
