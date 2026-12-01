@@ -6,7 +6,7 @@ An AI pull-request review service. It receives GitHub pull-request webhooks, que
 
 **Status:** Milestone 1 complete. The whole path runs locally in Docker Compose with a stub reviewer, a built-in sample diff and dry-run mode. The live paths (real GitHub webhooks, the GitHub API and the Claude API) are **only tested against mocks and have never been run against the real services**. The next step is writing the Milestone 2 spec, which does not exist yet.
 
-Contents: [Quick start](#quick-start) · [Redis password](#redis-password) · [Demo](#demo) · [Tests](#tests) · [Architecture](#architecture) · [Design decisions](#design-decisions) · [Real GitHub](#connecting-a-real-github-repository-untested) · [Dead letters](#dead-letters) · [Known limitations](#known-limitations)
+Contents: [Quick start](#quick-start) · [Redis password](#redis-password) · [Data and durability](#data-and-durability) · [Demo](#demo) · [Tests](#tests) · [Architecture](#architecture) · [Design decisions](#design-decisions) · [Real GitHub](#connecting-a-real-github-repository-untested) · [Dead letters](#dead-letters) · [Known limitations](#known-limitations)
 
 ## Quick start
 
@@ -104,7 +104,33 @@ It refuses to run if the worker is in live mode or has a token or API key. See [
 docker compose down
 ~~~
 
-This **discards the queue, the dead letters and the dedupe keys**. A plain `down` leaves Redis's anonymous volume behind, unused; run `docker compose down -v` instead to remove it with the containers.
+This removes the containers and keeps the data: the queue, the dead letters and the dedupe keys are still there after the next `up`. To erase them as well, see [Data and durability](#data-and-durability).
+
+### Data and durability
+
+Redis runs with an append-only file (`appendonly yes`, `appendfsync everysec`) in the named volume `redis-data`, mounted at `/data`. Compose names the volume after the project, which is the folder name by default, so a clone in `reviewloop` uses `reviewloop_redis-data`.
+
+**What is kept.** Everything in Redis survives `docker compose down` then `up`, `docker compose restart redis`, a recreated container, and killing the Redis process (`docker compose kill redis`; start it again with `docker compose up -d`, as Redis has no restart policy): jobs that were queued, jobs that were taken but not finished (they are redelivered after 60 idle seconds, and their attempt count is kept), `reviews:dead`, and the dedupe keys with their remaining 24 hour expiry. While the stack is down, time still passes for the expiry. Jobs queued while the worker is stopped are processed when it starts. `bash scripts/test-durability.sh` checks all of this.
+
+**What can still be lost.**
+
+- **About the last second of writes** if the machine itself fails (power cut, a crash of the machine or of Docker Desktop's virtual machine, or the disk becoming unavailable), because the file is flushed to disk once a second. Redis can wait up to two seconds if the disk is slow. Killing only the Redis process loses nothing in practice. The loss can be a job whose webhook was answered 202, an acknowledgement (the job then runs again, and [may post a second comment](#known-limitations)), or a dedupe key (a redelivered webhook is then queued again). `appendfsync always` would close the gap, at a large cost in speed; it was not chosen. A job is never half written: the gateway writes its dedupe key and the job in one script.
+- Everything, if the volume is removed (below), if the project name changes (a different folder name or `COMPOSE_PROJECT_NAME` means a different, empty volume; the old one is still there), or if the disk is lost. This is a local development setup with no backup.
+- Redis refuses to start if the file is damaged in the middle (a damaged end is cut off). Then restore from a copy, or wipe it as below. This was not tried.
+
+**Disk and memory.** Nothing is trimmed: finished jobs stay in `reviews:jobs` after the acknowledgement, and only the dedupe keys expire (after 24 hours). Measured with 10,000 finished jobs of the usual shape plus their dedupe keys: about 4 MB in the append-only file and about 3 to 4 MB of Redis memory, roughly 0.4 KB per job. The file is rewritten automatically once it has doubled (above 64 MB), but that only drops overwritten data, so it does not remove finished jobs. Redis loads the whole file into memory at every start. At a few hundred pull requests a day this is harmless for a long time; trimming is not implemented.
+
+**Wiping the data on purpose.**
+
+~~~bash
+docker compose down -v   # removes the containers, the network and the redis-data volume
+~~~
+
+This cannot be undone and discards the queue, the dead letters and the dedupe keys. It touches only this project's volume. To keep the stack running, `docker compose exec -T redis redis-cli FLUSHALL` empties Redis instead (the worker recreates its group by itself).
+
+**Upgrading from the version with no volume.** The old Redis kept its data in an anonymous volume, which the new Compose file does not use, so **after the first `docker compose up -d` Redis is empty**: queued jobs, dead letters and dedupe keys from before are not carried over. The old volume is left behind, unused. Before upgrading, let the queue finish (`docker compose exec -T redis redis-cli XPENDING reviews:jobs reviewers` should show 0) and keep a copy of any dead letters you want: `docker compose exec -T redis redis-cli XRANGE reviews:dead - + > dead-letters.txt`. Leftover anonymous volumes show up in `docker volume ls` with a long hexadecimal name; check with `docker volume inspect` before removing any.
+
+**File ownership.** The Redis image starts as root, changes the owner of everything in `/data` to its `redis` user, and then runs Redis as that user, so a volume created by an older or different setup works too. The files are readable only by that user.
 
 ### PowerShell
 
@@ -189,6 +215,7 @@ On Windows one test (SIGTERM to another process) is skipped.
 
 - `bash scripts/test-scaffold.sh` checks that the stack starts, that its ports are bound to 127.0.0.1 only and that Redis refuses commands without the password. It uses your `.env` (a throwaway password if there is none) and ends with `docker compose down`.
 - `bash scripts/test-smoke.sh` tests the smoke script against its own Compose project. Stop your stack first.
+- `bash scripts/test-durability.sh` checks that jobs, dedupe keys and dead letters survive `down`/`up` and a killed Redis. It takes about two and a half minutes. It builds and runs its own, newly named Compose project, refuses a live or tokened worker like the smoke test, and at the end removes that project and its volume (`down -v`). Your stack and volume are not touched, but stop the stack first: the ports are the same.
 - [CI](.github/workflows/ci.yml) builds, vets and tests the gateway and runs the worker tests on every push and pull request. It does not build the Docker images or run these scripts.
 
 ## Architecture
@@ -223,7 +250,7 @@ Everything runs locally with Docker Compose in Milestone 1. Both services write 
 
 ## Design decisions
 
-**Why Redis Streams.** The queue needs to keep a job until a worker confirms it, hand an abandoned job to another attempt, and count attempts. Consumer groups provide this: a pending list, `XACK`, `XAUTOCLAIM` and a delivery count. Redis is a single small service to run locally, and it also holds the dedupe keys, so one Lua script can write the key and the job together. The cost: durability is only as good as the Redis persistence setup, which in this Compose file is weak, and the script needs a single Redis server, not Redis Cluster. Kafka is to be [reconsidered](docs/01-intent.md) in Milestone 3.
+**Why Redis Streams.** The queue needs to keep a job until a worker confirms it, hand an abandoned job to another attempt, and count attempts. Consumer groups provide this: a pending list, `XACK`, `XAUTOCLAIM` and a delivery count. Redis is a single small service to run locally, and it also holds the dedupe keys, so one Lua script can write the key and the job together. The cost: durability is only as good as the Redis persistence setup, which here is an append-only file flushed every second (see [Data and durability](#data-and-durability)), and the script needs a single Redis server, not Redis Cluster. Kafka is to be [reconsidered](docs/01-intent.md) in Milestone 3.
 
 **Why acknowledge only after processing succeeds.** The worker sends `XACK` only after the diff was fetched, the review passed the schema and the comment was posted (or, in dry run, logged). A failure or a crash leaves the job pending, and it is claimed again once it has been idle for over 60 seconds. After 3 attempts it is copied to `reviews:dead` with the error and then acknowledged, which is the one case where a job that did not succeed is acknowledged. This is at-least-once processing: a job is not dropped because a worker died, but it can run twice, so [a comment can be posted twice](#known-limitations).
 
@@ -294,11 +321,11 @@ These are known and not fixed in Milestone 1. Details are in [docs/PROGRESS.md](
 
 **Delivery and durability**
 
-- Compose Redis has no named volume and no append-only file. In a local test, data survived `docker compose restart redis` and a recreated container; `docker compose down` lost all of it; killing Redis lost a write made just before.
+- Redis data is on a named volume with an append-only file flushed every second: it survives `docker compose down`/`up` and a killed Redis, but a failure of the machine can lose about the last second of writes, and `docker compose down -v` erases everything. Details, upgrade notes and how to wipe it: [Data and durability](#data-and-durability). There are no backups.
 - GitHub does not automatically redeliver a failed delivery. A webhook refused with 503 (Redis unavailable) is lost unless it is redelivered manually or through GitHub's API.
 - **A comment can be posted more than once:** if GitHub accepts it but the reply is lost, if the worker or Redis fails between posting and the acknowledgement, or with several workers (next point). Nothing checks for an existing comment.
 - With more than one worker, a job that runs for over 60 seconds can be claimed again while still running, and so run twice or be dead-lettered early. Nothing refreshes its idle time.
-- The streams are never trimmed.
+- The streams are never trimmed, so the volume grows by roughly 0.4 KB per job for good.
 
 **Reviews**
 

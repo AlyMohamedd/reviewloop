@@ -4,6 +4,9 @@
 #
 # Ports are published on this machine's loopback address only, and Redis requires
 # REDIS_PASSWORD. Compose commands fail while it is empty or missing.
+#
+# Redis data is kept in the "redis-data" volume across "docker compose down";
+# "docker compose down -v" erases it.
 
 x-redis-password: &redis-password ${REDIS_PASSWORD:?REDIS_PASSWORD is empty or missing. Set it in .env, see "Redis password" in README.md}
 
@@ -31,7 +34,13 @@ services:
         escaped=$$(printf '%s\n' "$$REDISCLI_AUTH" | sed 's/[\\"]/\\&/g')
         exec docker-entrypoint.sh redis-server - <<EOF
         requirepass "$$escaped"
+        # Append every write to a file in /data, flushed to disk once a second:
+        # a power cut or a crash of the machine can lose about the last second.
+        appendonly yes
+        appendfsync everysec
         EOF
+    volumes:
+      - redis-data:/data
     ports:
       - "127.0.0.1:6379:6379"
     healthcheck:
@@ -75,3 +84,7 @@ services:
     depends_on:
       redis:
         condition: service_healthy
+
+volumes:
+  # Named <project>_redis-data; the project is the folder name by default.
+  redis-data:

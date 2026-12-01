@@ -34,5 +34,6 @@ The webhook is signed with `WEBHOOK_SECRET` from your shell if it is set there, 
 ## Other scripts
 
 - `test-smoke.sh`: tests `smoke.sh` against a real compose stack in its own project. Stop any running stack first.
+- `test-durability.sh`: ticket H-02. In a new, uniquely named compose project it queues jobs with the worker stopped, runs `down` and `up`, and checks that the jobs, a dead letter and the dedupe keys survived and that each job is processed once (one job was taken but never acknowledged, so it is redelivered after 60 seconds); then it does the same around `docker compose kill redis`. It refuses a live or tokened worker. Its cleanup runs `docker compose down -v --rmi local` for that project only. Stop your stack first. It takes about two and a half minutes.
 - `test-scaffold.sh`: checks that the compose stack starts, publishes its ports on 127.0.0.1 only and requires the Redis password. It ends with `docker compose down`.
 - `run-overnight.ps1`: the unattended build runner described in [docs/05-overnight-run.md](../docs/05-overnight-run.md).
