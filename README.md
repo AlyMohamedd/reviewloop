@@ -2,9 +2,291 @@
 
 [![CI](https://github.com/AlyMohamedd/reviewloop/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/AlyMohamedd/reviewloop/actions/workflows/ci.yml)
 
-A cloud-native AI pull-request review service. A GitHub App receives pull-request webhooks, queues the work, has Claude review each diff, and posts the review back to the pull request.
+An AI pull-request review service. It receives GitHub pull-request webhooks, queues the work, has Claude review each diff, and posts the review back to the pull request.
 
-**Status:** Milestone 1 is specified and ticketed. Nothing is built yet.
+**Status:** Milestone 1 complete. The whole path runs locally in Docker Compose with a stub reviewer, a built-in sample diff and dry-run mode. The live paths (real GitHub webhooks, the GitHub API and the Claude API) are **only tested against mocks and have never been run against the real services**. The next step is writing the Milestone 2 spec, which does not exist yet.
+
+Contents: [Quick start](#quick-start) · [Demo](#demo) · [Tests](#tests) · [Architecture](#architecture) · [Design decisions](#design-decisions) · [Real GitHub](#connecting-a-real-github-repository-untested) · [Dead letters](#dead-letters) · [Known limitations](#known-limitations)
+
+## Quick start
+
+No GitHub account, API key or cloud service is needed.
+
+### Prerequisites
+
+| Needed for | Tools |
+|---|---|
+| Running the stack | Git, and Docker with Compose 2.24 or newer, running (Docker Desktop on Windows) |
+| Smoke test and demo | bash and curl; openssl or Python 3 (the demo needs openssl) |
+| Gateway tests | Go 1.26 or newer (see `gateway/go.mod`) and Docker |
+| Worker tests | Python 3.12 and Docker |
+
+Ports 8080 and 6379 must be free. Compose publishes both on **all network interfaces**, and Redis has no password (see [Known limitations](#known-limitations)).
+
+Commands are for **Git Bash on Windows**. On Linux they are the same unless noted; macOS has not been tried. [PowerShell](#powershell) differences are listed below.
+
+### Clone, configure, run
+
+~~~bash
+git clone https://github.com/AlyMohamedd/reviewloop.git
+cd reviewloop
+cp .env.example .env
+docker compose up -d --build
+~~~
+
+The copied `.env` works as it is for local use:
+
+| Variable | Example value | Meaning |
+|---|---|---|
+| `WEBHOOK_SECRET` | `change-me` | Shared HMAC secret. If empty, every webhook is rejected. **Replace it before the gateway is reachable by anyone else.** |
+| `REDIS_URL` | `redis://redis:6379/0` | The Compose Redis |
+| `GITHUB_TOKEN` | empty | Needed to read real pull requests and to post comments |
+| `ANTHROPIC_API_KEY` | empty | Empty means the stub reviewer: no model is called |
+| `REVIEW_DRY_RUN` | `true` | Only `false` posts comments |
+
+With the defaults, the worker does not call GitHub or Claude. It reviews a made-up diff ([worker/sample_diff.py](worker/sample_diff.py)) with a stub that returns a fixed result, and logs the comment it would have posted. After editing `.env`, run `docker compose up -d` again.
+
+Check the stack:
+
+~~~bash
+docker compose ps
+curl -s http://127.0.0.1:8080/healthz   # {"status":"ok"}
+curl -s http://127.0.0.1:8080/readyz    # {"status":"ready"} when Redis answers
+docker compose logs -f gateway worker   # Ctrl+C stops following
+~~~
+
+Right after `up`, the first `curl` may need a few seconds before the gateway answers.
+
+### Smoke test
+
+~~~bash
+bash scripts/smoke.sh
+~~~
+
+It sends a signed webhook, sends it again (expecting `duplicate`), and waits up to 30 seconds for exactly one review log line:
+
+~~~
+signing with openssl (secret from the running gateway)
+delivery ID: smoke-1796096957-850-100476239
+gateway: 202 queued
+gateway: 200 duplicate
+PASS: one review logged for smoke-1796096957-850-100476239 after 10s; the duplicate was ignored
+~~~
+
+It refuses to run if the worker is in live mode or has a token or API key. See [scripts/README.md](scripts/README.md).
+
+### Stop
+
+~~~bash
+docker compose down
+~~~
+
+This **discards the queue, the dead letters and the dedupe keys**. A plain `down` leaves Redis's anonymous volume behind, unused; run `docker compose down -v` instead to remove it with the containers.
+
+### PowerShell
+
+`git`, `cp`, `cd` and the `docker compose` commands work as written. The differences:
+
+| Git Bash | PowerShell |
+|---|---|
+| `bash scripts/smoke.sh` | `& "C:\Program Files\Git\bin\bash.exe" scripts/smoke.sh` (adjust if Git is installed elsewhere). Plain `bash` may start WSL, where the script fails unless Docker's WSL integration is on. |
+| `curl` | `curl.exe` (in Windows PowerShell, `curl` is an alias for `Invoke-WebRequest`) |
+| `... \| grep text`, `... \| grep -E "a\|b"` | `... \| Select-String text`, `... \| Select-String "a\|b"` |
+| `NAME=value command` | `$env:NAME = "value"`, then the command, then `Remove-Item Env:NAME` |
+
+## Demo
+
+A signed webhook becoming a review, captured from the stack started as above (Git Bash, with the example secret). The lines starting with `$` are the commands; the output is trimmed, with `...` marking removed fields.
+
+~~~console
+$ delivery=demo-$(date +%s)
+$ sig=$(openssl dgst -sha256 -hmac change-me scripts/fixtures/pull_request.opened.json | awk '{print $NF}')
+$ send() { curl -sS -w ' %{http_code}\n' http://127.0.0.1:8080/webhooks/github \
+    -H 'Content-Type: application/json' -H 'X-GitHub-Event: pull_request' \
+    -H "X-GitHub-Delivery: $delivery" -H "X-Hub-Signature-256: sha256=$sig" \
+    --data-binary @scripts/fixtures/pull_request.opened.json; }
+$ send; send
+{"status":"queued"}
+ 202
+{"status":"duplicate"}
+ 200
+$ docker compose logs --no-log-prefix gateway | grep "$delivery"
+{"time":"2026-12-01T03:49:23.150659814Z","level":"INFO","msg":"job queued","delivery_id":"demo-1796096962","repo":"rl-fixture-org/widget-service","pr_number":42,...}
+{"time":"2026-12-01T03:49:23.294615263Z","level":"INFO","msg":"duplicate delivery","delivery_id":"demo-1796096962"}
+$ docker compose logs --no-log-prefix worker | grep "$delivery"
+{"time": "2026-12-01T03:49:23.150Z", "level": "INFO", "msg": "job started", ..., "delivery_id": "demo-1796096962", ..., "attempt": 1}
+{"time": "2026-12-01T03:49:23.151Z", "level": "WARNING", "msg": "using the built-in sample diff, not the pull request's diff: dry run without GITHUB_TOKEN, so GitHub was not called", ...}
+{"time": "2026-12-01T03:49:23.151Z", "level": "INFO", "msg": "diff ready", ..., "diff_bytes": 276, "files": 1, "omitted_files": 0, "truncated": false, "sample": true}
+{"time": "2026-12-01T03:49:23.153Z", "level": "INFO", "msg": "review ready", ..., "reviewer": "stub", "findings": 0, "truncated": false, "sample": true}
+{"time": "2026-12-01T03:49:23.153Z", "level": "INFO", "msg": "dry run: review comment not posted", ..., "body": "## ReviewLoop review\n\n**Sample review:** this is about ReviewLoop's built-in sample diff, not about this pull request.\n\n**Stub review: no model was called** and the changes were not reviewed.\n\n..."}
+{"time": "2026-12-01T03:49:23.154Z", "level": "INFO", "msg": "job completed", ..., "attempt": 1}
+~~~
+
+The fixture is hand-built to look like a GitHub delivery. It was not recorded from GitHub, and its repository is made up. Replace `change-me` if you changed the secret.
+
+## Tests
+
+No test calls the real GitHub or Anthropic API. Both suites need Docker running, because they test against a real Redis.
+
+### Gateway (Go)
+
+~~~bash
+cd gateway
+go test -count=1 ./...
+cd ..
+~~~
+
+[testcontainers-go](https://golang.testcontainers.org/) starts throwaway `redis:7-alpine` containers and removes them. The Compose stack does not need to be running.
+
+### Worker (Python)
+
+~~~bash
+cd worker
+python -m venv .venv
+.venv/Scripts/python -m pip install -r requirements.txt   # Linux: python3 -m venv, then .venv/bin/python
+.venv/Scripts/python -m pytest
+cd ..
+~~~
+
+The same commands work in PowerShell. `python` must be Python 3.12; on Windows, `py -3.12 -m venv .venv` selects it explicitly. The tests take a few minutes.
+
+By default the tests start a `redis:7-alpine` container with the docker CLI and remove it afterwards. To use another server, set `TEST_REDIS_URL`. It **must be disposable**, since the tests delete `reviews:jobs` and `reviews:dead`; do not point it at the Compose Redis.
+
+~~~bash
+docker run -d --rm --name reviewloop-test -p 127.0.0.1:6380:6379 redis:7-alpine
+cd worker
+TEST_REDIS_URL=redis://127.0.0.1:6380/0 .venv/Scripts/python -m pytest   # PowerShell: see the table above
+cd ..
+docker stop reviewloop-test
+~~~
+
+On Windows one test (SIGTERM to another process) is skipped.
+
+### Scripts and CI
+
+- `bash scripts/test-scaffold.sh` checks that the stack starts. It ends with `docker compose down`.
+- `bash scripts/test-smoke.sh` tests the smoke script against its own Compose project. Stop your stack first.
+- [CI](.github/workflows/ci.yml) builds, vets and tests the gateway and runs the worker tests on every push and pull request. It does not build the Docker images or run these scripts.
+
+## Architecture
+
+~~~
+GitHub
+  |  pull_request webhook (signed)
+  v
+Gateway (Go) :8080
+  |  verify HMAC -> filter events and drafts -> one Redis script:
+  |  SET dedupe:<delivery-id> NX (24 h) + XADD
+  v
+Redis stream reviews:jobs, consumer group "reviewers"
+  |  XREADGROUP (new jobs), XAUTOCLAIM (pending and idle over 60 s)
+  v
+Worker (Python), one job at a time
+  |  1. fetch the diff ------------------> GitHub API   (or the built-in sample)
+  |  2. review it and check the schema --> Claude API   (or the stub)
+  |  3. post the comment ----------------> GitHub API   (dry run: log it)
+  |  4. XACK, only if 1-3 succeeded
+  |
+  +-- third attempt fails --> reviews:dead (copy + XACK in one script)
+~~~
+
+| Folder | What it is |
+|---|---|
+| [gateway/](gateway/README.md) | Webhook receiver in Go: signature check, filtering, deduplication, enqueue |
+| [worker/](worker/README.md) | Queue consumer in Python: diff, review, comment |
+| [scripts/](scripts/README.md) | Smoke test and checks |
+
+Everything runs locally with Docker Compose in Milestone 1. Both services write JSON logs, and every log line about a job carries its `delivery_id`.
+
+## Design decisions
+
+**Why Redis Streams.** The queue needs to keep a job until a worker confirms it, hand an abandoned job to another attempt, and count attempts. Consumer groups provide this: a pending list, `XACK`, `XAUTOCLAIM` and a delivery count. Redis is a single small service to run locally, and it also holds the dedupe keys, so one Lua script can write the key and the job together. The cost: durability is only as good as the Redis persistence setup, which in this Compose file is weak, and the script needs a single Redis server, not Redis Cluster. Kafka is to be [reconsidered](docs/01-intent.md) in Milestone 3.
+
+**Why acknowledge only after processing succeeds.** The worker sends `XACK` only after the diff was fetched, the review passed the schema and the comment was posted (or, in dry run, logged). A failure or a crash leaves the job pending, and it is claimed again once it has been idle for over 60 seconds. After 3 attempts it is copied to `reviews:dead` with the error and then acknowledged, which is the one case where a job that did not succeed is acknowledged. This is at-least-once processing: a job is not dropped because a worker died, but it can run twice, so [a comment can be posted twice](#known-limitations).
+
+**Why dry run is the default.** Posting a comment is visible to other people and hard to take back, so it has to be switched on deliberately. Only `REVIEW_DRY_RUN=false` (any case) posts; unset, empty or a typo is a dry run. Without a token, a dry run also needs no network access to GitHub. Dry run only stops posting: **with `ANTHROPIC_API_KEY` set, diffs are still sent to Claude and billed.**
+
+## Connecting a real GitHub repository (untested)
+
+> **Never tested.** None of this has been run against real GitHub or the real Anthropic API. The code is tested only against mocks, and these steps follow GitHub's documentation. Try it on a test repository.
+
+Milestone 1 uses a repository webhook and a personal access token, not a GitHub App.
+
+1. **Secret.** Generate one (`openssl rand -hex 32`) and set it as `WEBHOOK_SECRET` in `.env`. Never keep `change-me` on a reachable gateway.
+2. **Public URL.** GitHub cannot reach `localhost`. Put a tunnel in front of port 8080, for example `ngrok http 8080` or `cloudflared tunnel --url http://localhost:8080` (neither was tried). This exposes the gateway to the internet: read [Known limitations](#known-limitations), run it only while testing, and never expose port 6379.
+3. **Token.** Create a fine-grained personal access token limited to the test repository, with **Pull requests: Read and write** and **Contents: Read-only**. Set it as `GITHUB_TOKEN`.
+4. **Claude (optional).** Set `ANTHROPIC_API_KEY`. One job can make up to 6 billed requests if it keeps failing. Without a key, a live run posts a comment marked as a stub review.
+5. **Webhook.** In the repository, open Settings, Webhooks, Add webhook:
+   - Payload URL: `https://<your-tunnel-host>/webhooks/github`
+   - Content type: **`application/json`** (GitHub's other option, form encoding, is rejected with 400)
+   - Secret: the same value as `WEBHOOK_SECRET`
+   - Events: "Let me select individual events", then only **Pull requests**
+6. **Try a dry run first.** Keep `REVIEW_DRY_RUN=true` and run `docker compose up -d`. With a token set, the worker fetches the real diff and logs the comment instead of posting it. The logged comment can quote the code.
+7. **Go live.** Set `REVIEW_DRY_RUN=false` and run `docker compose up -d`. Jobs still waiting in the queue are then posted too.
+
+Opening, reopening or pushing to a pull request, or marking a draft ready, queues a review. Drafts are ignored. GitHub's initial `ping` is answered `ignored` whatever its content type, so a successful ping does not show that the content type is right. Check the webhook's "Recent Deliveries" for a pull request event answered 202.
+
+`scripts/smoke.sh` refuses to run while a token or key is set.
+
+## Dead letters
+
+A job that fails 3 times (about two minutes, as retries wait for 60 seconds of idle time) is moved to the `reviews:dead` stream with two fields: `payload` (the job as queued) and `error`.
+
+~~~bash
+docker compose exec -T redis redis-cli XLEN reviews:dead                    # how many
+docker compose exec -T redis redis-cli XREVRANGE reviews:dead + - COUNT 10  # newest first
+docker compose exec -T redis redis-cli XPENDING reviews:jobs reviewers      # jobs not yet finished
+docker compose logs worker | grep -E "job failed|job dead-lettered"
+~~~
+
+To try it without any external call, queue an invalid job, wait a little over two minutes, then list the dead letters:
+
+~~~bash
+docker compose exec -T redis redis-cli XADD reviews:jobs '*' payload '{"delivery_id":"demo-broken-job"}'
+~~~
+
+After fixing the cause, queue a job again by adding its `payload` to `reviews:jobs`, then delete the dead entry by its ID (the line above each entry's fields):
+
+~~~bash
+docker compose exec -T redis redis-cli XADD reviews:jobs '*' payload '<payload JSON>'
+docker compose exec -T redis redis-cli XDEL reviews:dead <entry-id>
+~~~
+
+Windows PowerShell 5.1 strips the double quotes inside such an argument. There, write each one as `\"`, for example `'{\"delivery_id\":\"...\"}'`.
+
+Redelivering the webhook from GitHub does not re-run a job that was queued in the last 24 hours: it keeps its delivery ID and is answered `duplicate`.
+
+## Known limitations
+
+These are known and not fixed in Milestone 1. Details are in [docs/PROGRESS.md](docs/PROGRESS.md).
+
+**Security and exposure**
+
+- Compose publishes Redis (6379) and the gateway (8080) on all host interfaces. Redis has no password and protected mode is off, so anyone who can reach the port can read, change or add jobs. Whether other machines can reach it depends on your firewall.
+- The gateway accepts up to 25 MiB per request before it can check the signature, with no limit on concurrent requests and no rate limit. Many large unauthenticated uploads could use a lot of memory. It serves plain HTTP.
+- Diffs are untrusted input to Claude. The prompt and the comment formatting lower the risk of prompt injection but cannot remove it.
+
+**Delivery and durability**
+
+- Compose Redis has no named volume and no append-only file. In a local test, data survived `docker compose restart redis` and a recreated container; `docker compose down` lost all of it; killing Redis lost a write made just before.
+- GitHub does not automatically redeliver a failed delivery. A webhook refused with 503 (Redis unavailable) is lost unless it is redelivered manually or through GitHub's API.
+- **A comment can be posted more than once:** if GitHub accepts it but the reply is lost, if the worker or Redis fails between posting and the acknowledgement, or with several workers (next point). Nothing checks for an existing comment.
+- With more than one worker, a job that runs for over 60 seconds can be claimed again while still running, and so run twice or be dead-lettered early. Nothing refreshes its idle time.
+- The streams are never trimmed.
+
+**Reviews**
+
+- A job has 45 seconds to fetch the diff and get the review. **A large diff may need longer with Claude**, and then fails 3 times and is dead-lettered. Real latency has not been measured.
+- Rate limits that outlast the 3 attempts (about two minutes) dead-letter the job. Each attempt reviews again, and a review that could not be posted is not kept.
+- Diffs are cut to 200 KB by leaving out whole files. GitHub may refuse very large diffs altogether, and the job is then dead-lettered.
+- The worker reviews the pull request's current diff, which may be newer than the commit that triggered the job.
+- A renamed repository that answers with a redirect fails, as redirects are not followed.
+- The result is one summary comment, with the review text in plain monospace code blocks, not inline comments.
+
+**Not verified**
+
+- Anything against real GitHub or the real Anthropic API, including review quality.
+- A native Linux Docker engine, latency under concurrent load, and Docker restarting a crashed worker.
 
 ## How this project is built
 
@@ -16,33 +298,16 @@ This repo follows the Anthropic AI Software Development Life Cycle. Every stage 
 | Spec | [docs/02-spec.md](docs/02-spec.md) |
 | Tickets | [docs/03-tickets.md](docs/03-tickets.md) |
 | Plans | [docs/04-plan-m1.md](docs/04-plan-m1.md) |
-
-## Milestone 1 architecture
-
-~~~
-GitHub --webhook--> Gateway (Go)
-                      | verify HMAC signature, filter events, dedupe by delivery ID
-                      v
-                Redis Streams (reviews:jobs)
-                      |
-                      v
-              Worker (Python) -- fetch diff --> GitHub API
-                      |
-                      +-- review diff --> Claude (Anthropic API)
-                      |
-                      +-- post review comment --> GitHub API
-~~~
-
-Everything runs locally with Docker Compose in Milestone 1.
+| Build log | [docs/PROGRESS.md](docs/PROGRESS.md) |
 
 ## Roadmap
 
-| Milestone | Goal |
-|---|---|
-| M1 | Gateway, queue and one worker, end to end, locally in Docker Compose |
-| M2 | PostgreSQL, user login and a React/TypeScript dashboard |
-| M3 | Terraform, Kubernetes with queue-based autoscaling, and a CI/CD pipeline |
-| M4 | Observability (OpenTelemetry, Prometheus, Grafana), load testing and the write-up |
+| Milestone | Goal | State |
+|---|---|---|
+| M1 | Gateway, queue and one worker, end to end, locally in Docker Compose | Complete |
+| M2 | PostgreSQL, user login and a React/TypeScript dashboard | Next: write the spec |
+| M3 | Terraform, Kubernetes with queue-based autoscaling, and a CI/CD pipeline | Planned |
+| M4 | Observability (OpenTelemetry, Prometheus, Grafana), load testing and the write-up | Planned |
 
 ## Author
 
