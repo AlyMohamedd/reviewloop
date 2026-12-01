@@ -7,7 +7,8 @@ from urllib.parse import quote
 import pytest
 import redis
 
-from conftest import _docker, add_job, pending, wait_until
+from conftest import (_docker, add_job, pending, wait_for_exit, wait_for_log,
+                      wait_for_process, wait_until, wait_until_ready)
 from consumer import connect
 from logs import error_text, redact
 from test_processes import WORKER, log_lines, spawn  # noqa: F401  (fixture)
@@ -100,9 +101,9 @@ def test_main_processes_a_job_with_redis_password(protected_url, spawn):  # noqa
     process = spawn([WORKER / "main.py"],
                     env={"REDIS_URL": protected_url, "REDIS_PASSWORD": PASSWORD})
 
-    wait_until(lambda: "job completed" in process.log.read_text("utf-8"), timeout=60,
-               message="job")
-    wait_until(lambda: not pending(admin), message="ack")
+    wait_until_ready(process)
+    wait_for_log(process, "job completed", "the job")
+    wait_for_process(process, lambda: not pending(admin), "ack")
 
     assert "p@ss word" not in process.log.read_text("utf-8")
     completed = [line for line in log_lines(process) if line["msg"] == "job completed"]
@@ -114,8 +115,8 @@ def test_main_with_a_wrong_password_does_not_echo_it(protected_url, spawn):  # n
     process = spawn([WORKER / "main.py"],
                     env={"REDIS_URL": protected_url, "REDIS_PASSWORD": WRONG})
 
-    wait_until(lambda: '"redis error"' in process.log.read_text("utf-8"), timeout=60,
-               message="authentication error")
+    wait_until_ready(process)
+    wait_for_log(process, '"redis error"', "the authentication error")
     process.kill()
     process.wait(timeout=10)
 

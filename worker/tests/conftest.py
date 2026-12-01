@@ -51,6 +51,63 @@ def wait_until(condition, timeout=15.0, interval=0.02, message="condition"):
         time.sleep(interval)
 
 
+# Starting a real worker process imports the Anthropic SDK, which took 12 to
+# 13 seconds on a slow Windows machine (see docs/PROGRESS.md, H-03). A started
+# process is therefore waited for up to this long. Only a process that never
+# becomes ready costs the full time: the wait ends as soon as it is ready, and
+# at once if the process exits.
+STARTUP_TIMEOUT = 120.0
+
+
+def process_output(process):
+    return process.log.read_text("utf-8", errors="replace")
+
+
+def _fail(process, message):
+    state = "still running" if process.poll() is None else f"exited with {process.returncode}"
+    raise AssertionError(
+        f"{message} ({state}); its output:\n{process_output(process) or '(none)'}")
+
+
+def wait_for_process(process, condition, message, timeout=15.0, interval=0.02):
+    """Wait until condition() is true. Fail at once, showing the process's
+    output, if the process exits first (a process that was supposed to exit is
+    awaited with wait_for_exit); fail the same way on timeout."""
+    deadline = time.monotonic() + timeout
+    while True:
+        result = condition()
+        if result:
+            return result
+        if process.poll() is not None:
+            # It may have written the awaited thing just before exiting.
+            result = condition()
+            if result:
+                return result
+            _fail(process, f"process exited while waiting for {message}")
+        if time.monotonic() > deadline:
+            _fail(process, f"timed out after {timeout:g}s waiting for {message}")
+        time.sleep(interval)
+
+
+def wait_for_log(process, text, message=None, timeout=15.0):
+    return wait_for_process(process, lambda: text in process_output(process),
+                            message or f"{text!r} in the log", timeout)
+
+
+def wait_until_ready(process):
+    """Wait until the worker has finished starting, that is, has logged
+    "worker started" (after its imports and its Redis connection check)."""
+    return wait_for_log(process, "worker started", "the worker to start",
+                        timeout=STARTUP_TIMEOUT)
+
+
+def wait_for_exit(process, timeout=STARTUP_TIMEOUT):
+    try:
+        return process.wait(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        _fail(process, f"process did not exit within {timeout:g}s")
+
+
 def _docker(*args):
     done = subprocess.run(
         ["docker", *args], capture_output=True, text=True, timeout=180, check=False

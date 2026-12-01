@@ -6,6 +6,7 @@ Redis, with the process ID and the delivery count.
 """
 
 import json
+import logging
 import os
 import sys
 import time
@@ -23,6 +24,8 @@ COMPLETED_KEY = "test:completed"
 def main(mode, url, name):
     setup_logging()
     client = connect(url)
+    # The tests wait for this line before they time anything else.
+    logging.getLogger("worker").info("worker started", extra={"consumer": name})
 
     def record(key, job):
         [entry] = client.xpending_range(JOB_STREAM, GROUP, min="-", max="+", count=1)
