@@ -75,7 +75,7 @@ class FakeClaude:
         self.replies = list(replies)
         self.calls = []  # the arguments of each stream() call
         self.options = []  # the arguments of each with_options() call
-        self.beta = SimpleNamespace(messages=SimpleNamespace(stream=self._stream))
+        self.messages = SimpleNamespace(stream=self._stream)
 
     def with_options(self, **options):
         self.options.append(options)

@@ -197,8 +197,9 @@ def test_the_request():
     assert call["model"] == reviewer.MODEL == "claude-opus-5-5"
     assert call["max_tokens"] == reviewer.MAX_TOKENS
     assert call["output_config"] == {"effort": "low"}
-    assert call["fallbacks"] == "default"
-    assert call["betas"] == ["server-side-fallback-2026-07-01"]
+    # No other model may be asked, or billed, in place of this one.
+    for not_sent in ("fallbacks", "betas"):
+        assert not_sent not in call
     for rejected_by_the_model in ("thinking", "temperature", "top_p", "tool_choice"):
         assert rejected_by_the_model not in call
 
@@ -283,7 +284,6 @@ def test_an_empty_diff_is_not_sent(diff, truncated, words):
     message(f"```\n{review_json()}\n```"),
     message(f"\n\n  {review_json()}  \n"),
     message(SimpleNamespace(type="thinking", thinking="", signature="sig"), review_json()),
-    message(SimpleNamespace(type="fallback"), review_json()),
     message(review_json()[:20], review_json()[20:]),
     message(review_json(), stop_reason="stop_sequence"),
 ])
@@ -478,13 +478,13 @@ def test_no_repair_is_started_without_enough_time(monkeypatch):
     clock = [1000.0]
     monkeypatch.setattr(reviewer, "_now", lambda: clock[0])
     subject, fake = claude(message("nope"))
-    stream = fake.beta.messages.stream
+    stream = fake.messages.stream
 
     def slow(**params):
         clock[0] += 27
         return stream(**params)
 
-    fake.beta.messages.stream = slow
+    fake.messages.stream = slow
 
     with pytest.raises(ReviewError, match="time.*JSON"):
         subject.review(DIFF, metadata(deadline=1030.0))
@@ -526,11 +526,11 @@ def test_real_client_request_and_streamed_reply(api):
 
     assert result.summary == "Adds a greeting helper."
     [(path, headers, body)] = api.requests
-    assert path.startswith("/v1/messages")
+    assert path == "/v1/messages"  # not the beta endpoint
     assert headers["authorization"] == f"Bearer {KEY}"
-    assert headers["anthropic-beta"] == "server-side-fallback-2026-07-01"
+    assert "anthropic-beta" not in headers
     assert body["model"] == "claude-opus-5-5" and body["stream"] is True
-    assert body["fallbacks"] == "default"
+    assert "fallbacks" not in body
     assert body["output_config"] == {"effort": "low"}
     assert diff in body["messages"][0]["content"][-1]["text"]
 
@@ -556,6 +556,15 @@ def test_real_client_error_event_inside_the_stream(api):
         ClaudeReviewer(KEY, base_url=api.url).review(DIFF, metadata())
 
     assert "private_source" not in str(caught.value)
+
+
+def test_real_client_refusal_fails_the_job_after_one_request(api):
+    api.body = sse_reply("", stop_reason="refusal")
+
+    with pytest.raises(ReviewError, match="refused"):
+        ClaudeReviewer(KEY, base_url=api.url).review(DIFF, metadata())
+
+    assert len(api.requests) == 1
 
 
 def test_real_client_cut_off_stream_is_not_a_review(api):

@@ -28,9 +28,6 @@ MODEL = "claude-opus-5-5"
 # off on this model and counts towards MAX_TOKENS.
 EFFORT = "low"
 MAX_TOKENS = 16_000
-# If a safety classifier declines the request, the API runs it again on the
-# model it recommends for that, within the same call.
-FALLBACK_BETA = "server-side-fallback-2026-07-01"
 API_URL = "https://api.anthropic.com"
 
 # Seconds. A review, with its repair call, ends by the deadline in the metadata,
@@ -243,14 +240,12 @@ class ClaudeReviewer:
                 client = self.client.with_options(
                     timeout=anthropic.Timeout(seconds, connect=min(CONNECT_TIMEOUT, seconds)),
                     max_retries=0)
-                with client.beta.messages.stream(
+                with client.messages.stream(
                     model=MODEL,
                     max_tokens=MAX_TOKENS,
                     system=SYSTEM_PROMPT,
                     messages=[{"role": "user", "content": content}],
                     output_config={"effort": EFFORT},
-                    betas=[FALLBACK_BETA],
-                    fallbacks="default",
                 ) as stream:
                     for _ in stream:
                         if abandoned.is_set():
