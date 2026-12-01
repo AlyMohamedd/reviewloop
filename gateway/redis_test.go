@@ -36,7 +36,7 @@ func TestReadyzWithRealRedis(t *testing.T) {
 		t.Fatalf("new redis client: %v", err)
 	}
 	defer client.Close()
-	handler := newHandler(redisPinger{client}, nil)
+	handler := newHandler(redisPinger{client}, redisQueue{client}, nil)
 
 	if got := readyz(t, handler); got != http.StatusOK {
 		t.Fatalf("with redis running: status = %d, want 200", got)
@@ -66,7 +66,7 @@ func TestReadyzTimesOutOnUnresponsiveRedis(t *testing.T) {
 	defer client.Close()
 
 	start := time.Now()
-	if got := readyz(t, newHandler(redisPinger{client}, nil)); got != http.StatusServiceUnavailable {
+	if got := readyz(t, newHandler(redisPinger{client}, redisQueue{client}, nil)); got != http.StatusServiceUnavailable {
 		t.Fatalf("status = %d, want 503", got)
 	}
 	if elapsed := time.Since(start); elapsed > readyTimeout+500*time.Millisecond {

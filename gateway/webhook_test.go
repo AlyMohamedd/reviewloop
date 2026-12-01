@@ -31,7 +31,7 @@ func postWebhook(secret string, body io.Reader, signature string) *httptest.Resp
 		req.Header.Set("X-Hub-Signature-256", signature)
 	}
 	rec := httptest.NewRecorder()
-	newHandler(fakePinger{}, []byte(secret)).ServeHTTP(rec, req)
+	newHandler(fakePinger{}, &fakeQueue{}, []byte(secret)).ServeHTTP(rec, req)
 	return rec
 }
 

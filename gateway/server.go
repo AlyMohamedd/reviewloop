@@ -21,7 +21,7 @@ type pinger interface {
 	Ping(ctx context.Context) error
 }
 
-func newHandler(redis pinger, secret []byte) http.Handler {
+func newHandler(redis pinger, queue enqueuer, secret []byte) http.Handler {
 	mux := http.NewServeMux()
 
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
@@ -39,12 +39,12 @@ func newHandler(redis pinger, secret []byte) http.Handler {
 		writeStatus(w, http.StatusOK, "ready")
 	})
 
-	mux.HandleFunc("POST /webhooks/github", webhookHandler(secret))
+	mux.HandleFunc("POST /webhooks/github", webhookHandler(queue, secret))
 
 	return mux
 }
 
-func webhookHandler(secret []byte) http.HandlerFunc {
+func webhookHandler(queue enqueuer, secret []byte) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		logger := slog.With("delivery_id", r.Header.Get("X-GitHub-Delivery"))
 
@@ -81,11 +81,22 @@ func webhookHandler(secret []byte) http.HandlerFunc {
 			return
 		}
 
-		// Enqueueing arrives in M1-05. Until then, say so rather than claim the
-		// job was queued.
-		logger.Info("enqueue not implemented", "repo", reviewJob.Repo,
+		ctx, cancel := context.WithTimeout(r.Context(), enqueueTimeout)
+		defer cancel()
+		queued, err := queue.Enqueue(ctx, reviewJob)
+		if err != nil {
+			logger.Error("enqueue failed", "error", err.Error())
+			writeStatus(w, http.StatusServiceUnavailable, "unavailable")
+			return
+		}
+		if !queued {
+			logger.Info("duplicate delivery")
+			writeStatus(w, http.StatusOK, "duplicate")
+			return
+		}
+		logger.Info("job queued", "repo", reviewJob.Repo,
 			"pr_number", reviewJob.PRNumber, "head_sha", reviewJob.HeadSHA, "action", reviewJob.Action)
-		writeStatus(w, http.StatusNotImplemented, "not_implemented")
+		writeStatus(w, http.StatusAccepted, "queued")
 	}
 }
 
