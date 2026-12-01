@@ -86,6 +86,7 @@ One function: review(diff_text, metadata) returning a review result. Two impleme
 |---|---|---|
 | WEBHOOK_SECRET | gateway | Shared HMAC secret |
 | REDIS_URL | both | Redis connection URL |
+| REDIS_PASSWORD | both, and compose Redis | Redis password, required by Docker Compose. The gateway and worker use it as written when REDIS_URL holds no password |
 | GITHUB_TOKEN | worker | Token with pull-request read and comment access |
 | ANTHROPIC_API_KEY | worker | Optional. Stub reviewer is used if unset |
 | REVIEW_DRY_RUN | worker | "true" by default. Set "false" to post comments |

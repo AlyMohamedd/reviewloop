@@ -6,7 +6,7 @@ An AI pull-request review service. It receives GitHub pull-request webhooks, que
 
 **Status:** Milestone 1 complete. The whole path runs locally in Docker Compose with a stub reviewer, a built-in sample diff and dry-run mode. The live paths (real GitHub webhooks, the GitHub API and the Claude API) are **only tested against mocks and have never been run against the real services**. The next step is writing the Milestone 2 spec, which does not exist yet.
 
-Contents: [Quick start](#quick-start) · [Demo](#demo) · [Tests](#tests) · [Architecture](#architecture) · [Design decisions](#design-decisions) · [Real GitHub](#connecting-a-real-github-repository-untested) · [Dead letters](#dead-letters) · [Known limitations](#known-limitations)
+Contents: [Quick start](#quick-start) · [Redis password](#redis-password) · [Demo](#demo) · [Tests](#tests) · [Architecture](#architecture) · [Design decisions](#design-decisions) · [Real GitHub](#connecting-a-real-github-repository-untested) · [Dead letters](#dead-letters) · [Known limitations](#known-limitations)
 
 ## Quick start
 
@@ -21,7 +21,7 @@ No GitHub account, API key or cloud service is needed.
 | Gateway tests | Go 1.26 or newer (see `gateway/go.mod`) and Docker |
 | Worker tests | Python 3.12 and Docker |
 
-Ports 8080 and 6379 must be free. Compose publishes both on **all network interfaces**, and Redis has no password (see [Known limitations](#known-limitations)).
+Ports 8080 and 6379 must be free. Compose publishes both on **127.0.0.1 only**, so other machines cannot connect to them, and Redis requires a [password](#redis-password).
 
 Commands are for **Git Bash on Windows**. On Linux they are the same unless noted; macOS has not been tried. [PowerShell](#powershell) differences are listed below.
 
@@ -40,6 +40,7 @@ The copied `.env` works as it is for local use:
 |---|---|---|
 | `WEBHOOK_SECRET` | `change-me` | Shared HMAC secret. If empty, every webhook is rejected. **Replace it before the gateway is reachable by anyone else.** |
 | `REDIS_URL` | `redis://redis:6379/0` | The Compose Redis |
+| `REDIS_PASSWORD` | `change-me-redis` | Required. See [Redis password](#redis-password) |
 | `GITHUB_TOKEN` | empty | Needed to read real pull requests and to post comments |
 | `ANTHROPIC_API_KEY` | empty | Empty means the stub reviewer: no model is called |
 | `REVIEW_DRY_RUN` | `true` | Only `false` posts comments |
@@ -56,6 +57,28 @@ docker compose logs -f gateway worker   # Ctrl+C stops following
 ~~~
 
 Right after `up`, the first `curl` may need a few seconds before the gateway answers.
+
+### Redis password
+
+Redis refuses commands without `REDIS_PASSWORD`, and Compose gives the same value to Redis, the gateway and the worker. The example value is public: it is enough while the ports are reachable only from your own machine, but replace it, for example with the output of `openssl rand -hex 32`, if others use this machine.
+
+**If your `.env` is older than this setting**, add one line to it and leave `REDIS_URL` as it is, then run `docker compose up -d --build`:
+
+~~~
+REDIS_PASSWORD=<a password of your choice>
+~~~
+
+Until you do, every `docker compose` command, including `ps`, `logs` and `down`, stops with `required variable REDIS_PASSWORD is missing a value`. The same happens if the value is empty. There is no way to run the Compose stack without a password.
+
+**Characters.** Any printable characters; tabs, line breaks and other control characters make the Redis container exit with a message. Letters and digits can be written as they are. Compose reads `.env`, and unquoted or in double quotes it treats `$` as the start of a variable; unquoted, ` #` starts a comment and surrounding spaces are dropped. So put anything else in single quotes, with `\'` for a single quote inside: `REDIS_PASSWORD='pa$$ word #1'`. A `REDIS_PASSWORD` set in your shell overrides the one in `.env`.
+
+**Changing it:** edit `.env` and run `docker compose up -d`, which recreates the containers.
+
+**`REDIS_URL`.** The gateway and worker use `REDIS_PASSWORD` as written, with no URL escaping, when the URL has no password. A password inside the URL (`redis://:password@host:6379/0`, percent-encoded) wins over `REDIS_PASSWORD`, so for the Compose Redis leave it out. Compose requires `REDIS_PASSWORD` even if `REDIS_URL` points at another server; put that server's password in the URL. Outside Compose `REDIS_PASSWORD` may be empty, for a Redis without a password.
+
+**Where it can be read.** It is kept in plain text in `.env`, and it is in the environment of all three containers (as `REDISCLI_AUTH` in Redis), so anyone who can use Docker on this machine can read it with `docker inspect` or `docker compose config`. It is not in the containers' commands or process arguments, and the services do not log it.
+
+Inside the Redis container `redis-cli` authenticates by itself. From the host, set `REDISCLI_AUTH` for your own client rather than passing the password with `-a`.
 
 ### Smoke test
 
@@ -150,7 +173,7 @@ cd ..
 
 The same commands work in PowerShell. `python` must be Python 3.12; on Windows, `py -3.12 -m venv .venv` selects it explicitly. The tests take a few minutes.
 
-By default the tests start a `redis:7-alpine` container with the docker CLI and remove it afterwards. To use another server, set `TEST_REDIS_URL`. It **must be disposable**, since the tests delete `reviews:jobs` and `reviews:dead`; do not point it at the Compose Redis.
+By default the tests start a `redis:7-alpine` container with the docker CLI and remove it afterwards. The password tests always start a second, password-protected one, and are skipped if there is no docker CLI. To use another server for the other tests, set `TEST_REDIS_URL`. It **must be disposable**, since the tests delete `reviews:jobs` and `reviews:dead`; do not point it at the Compose Redis.
 
 ~~~bash
 docker run -d --rm --name reviewloop-test -p 127.0.0.1:6380:6379 redis:7-alpine
@@ -164,7 +187,7 @@ On Windows one test (SIGTERM to another process) is skipped.
 
 ### Scripts and CI
 
-- `bash scripts/test-scaffold.sh` checks that the stack starts. It ends with `docker compose down`.
+- `bash scripts/test-scaffold.sh` checks that the stack starts, that its ports are bound to 127.0.0.1 only and that Redis refuses commands without the password. It uses your `.env` (a throwaway password if there is none) and ends with `docker compose down`.
 - `bash scripts/test-smoke.sh` tests the smoke script against its own Compose project. Stop your stack first.
 - [CI](.github/workflows/ci.yml) builds, vets and tests the gateway and runs the worker tests on every push and pull request. It does not build the Docker images or run these scripts.
 
@@ -212,8 +235,8 @@ Everything runs locally with Docker Compose in Milestone 1. Both services write 
 
 Milestone 1 uses a repository webhook and a personal access token, not a GitHub App.
 
-1. **Secret.** Generate one (`openssl rand -hex 32`) and set it as `WEBHOOK_SECRET` in `.env`. Never keep `change-me` on a reachable gateway.
-2. **Public URL.** GitHub cannot reach `localhost`. Put a tunnel in front of port 8080, for example `ngrok http 8080` or `cloudflared tunnel --url http://localhost:8080` (neither was tried). This exposes the gateway to the internet: read [Known limitations](#known-limitations), run it only while testing, and never expose port 6379.
+1. **Secret.** Generate one (`openssl rand -hex 32`) and set it as `WEBHOOK_SECRET` in `.env`. Never keep `change-me` on a reachable gateway. Replace the example `REDIS_PASSWORD` as well.
+2. **Public URL.** GitHub cannot reach your machine's loopback address. Run a tunnel **on the same machine** in front of it, for example `ngrok http 127.0.0.1:8080` or `cloudflared tunnel --url http://127.0.0.1:8080` (neither was tried). A tunnel running in another container or machine cannot connect. This exposes the gateway to the internet: read [Known limitations](#known-limitations), run it only while testing, and never expose port 6379.
 3. **Token.** Create a fine-grained personal access token limited to the test repository, with **Pull requests: Read and write** and **Contents: Read-only**. Set it as `GITHUB_TOKEN`.
 4. **Claude (optional).** Set `ANTHROPIC_API_KEY`. One job can make up to 6 billed requests if it keeps failing. Without a key, a live run posts a comment marked as a stub review.
 5. **Webhook.** In the repository, open Settings, Webhooks, Add webhook:
@@ -231,6 +254,8 @@ Opening, reopening or pushing to a pull request, or marking a draft ready, queue
 ## Dead letters
 
 A job that fails 3 times (about two minutes, as retries wait for 60 seconds of idle time) is moved to the `reviews:dead` stream with two fields: `payload` (the job as queued) and `error`.
+
+These commands need no password argument, as `redis-cli` in the Redis container already has it.
 
 ~~~bash
 docker compose exec -T redis redis-cli XLEN reviews:dead                    # how many
@@ -262,7 +287,8 @@ These are known and not fixed in Milestone 1. Details are in [docs/PROGRESS.md](
 
 **Security and exposure**
 
-- Compose publishes Redis (6379) and the gateway (8080) on all host interfaces. Redis has no password and protected mode is off, so anyone who can reach the port can read, change or add jobs. Whether other machines can reach it depends on your firewall.
+- Compose publishes Redis (6379) and the gateway (8080) on 127.0.0.1 only. Any user or program on this machine can still connect to them; Redis then asks for the [password](#redis-password), which protects little while it is the example value. [Docker's documentation](https://docs.docker.com/engine/network/port-publishing/) warns that on Linux with Docker Engine older than 28.0, hosts on the same network segment can still reach ports published on localhost.
+- Redis connections are not encrypted, there is one password with full access (no per-service users), and whoever can use Docker on the machine can [read it](#redis-password).
 - The gateway accepts up to 25 MiB per request before it can check the signature, with no limit on concurrent requests and no rate limit. Many large unauthenticated uploads could use a lot of memory. It serves plain HTTP.
 - Diffs are untrusted input to Claude. The prompt and the comment formatting lower the risk of prompt injection but cannot remove it.
 

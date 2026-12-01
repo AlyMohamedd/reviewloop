@@ -3,6 +3,10 @@
 #
 # Done when: docker compose up starts all three containers (redis, gateway,
 # worker) and they report healthy or running.
+#
+# Also ticket H-01: the ports are published on 127.0.0.1 only, and Redis
+# requires REDIS_PASSWORD. It uses the password from .env (or the shell); with
+# no .env at all it makes up a throwaway one.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -14,8 +18,24 @@ for f in docker-compose.yml .env.example gateway/Dockerfile worker/Dockerfile; d
 done
 echo "ok"
 
+grep -q '^REDIS_PASSWORD=.' .env.example || fail ".env.example does not set REDIS_PASSWORD"
+
+if [ ! -f .env ] && [ -z "${REDIS_PASSWORD:-}" ]; then
+  export REDIS_PASSWORD=scaffold-test-password
+fi
+
 echo "== validating docker compose config =="
+# Output discarded: it includes the password and any other values from .env.
 docker compose config >/dev/null || fail "docker compose config is invalid"
+echo "ok"
+
+echo "== an empty REDIS_PASSWORD is refused with a clear message =="
+# A variable set in the shell, even to nothing, overrides .env.
+if out=$(REDIS_PASSWORD= docker compose config 2>&1 >/dev/null); then
+  fail "docker compose accepted an empty REDIS_PASSWORD"
+fi
+[[ $out == *REDIS_PASSWORD* && $out == *README* ]] ||
+  fail "the error does not say to set REDIS_PASSWORD (see README): $out"
 echo "ok"
 
 cleanup() {
@@ -50,3 +70,32 @@ done
 
 echo "== all three containers are healthy or running =="
 docker compose ps
+
+echo "== ports are published on 127.0.0.1 only =="
+for entry in redis:6379 gateway:8080; do
+  svc=${entry%:*}
+  port=${entry#*:}
+  id=$(docker compose ps -q "$svc" | tr -d '\r')
+  bound=$(docker inspect -f '{{range $p, $b := .NetworkSettings.Ports}}{{range $b}}{{.HostIp}}:{{.HostPort}}->{{$p}};{{end}}{{end}}' "$id" | tr -d '\r')
+  [ "$bound" = "127.0.0.1:$port->$port/tcp;" ] || fail "$svc is published as: $bound"
+  echo "$svc: $bound"
+done
+
+echo "== redis refuses commands without the password =="
+reply=$(docker compose exec -T redis env -u REDISCLI_AUTH redis-cli ping 2>&1 | tr -d '\r')
+[[ $reply == *NOAUTH* ]] || fail "unauthenticated PING was answered: $reply"
+reply=$(docker compose exec -T redis env -u REDISCLI_AUTH redis-cli XLEN reviews:jobs 2>&1 | tr -d '\r')
+[[ $reply == *NOAUTH* ]] || fail "unauthenticated XLEN was answered: $reply"
+reply=$(docker compose exec -T redis redis-cli ping | tr -d '\r')
+[ "$reply" = PONG ] || fail "authenticated PING failed: $reply"
+echo "ok"
+
+echo "== the gateway reaches redis with the password =="
+deadline=$((SECONDS + 30))
+until docker compose exec -T gateway wget -q -O /dev/null http://127.0.0.1:8080/readyz 2>/dev/null; do
+  [ $SECONDS -lt $deadline ] || fail "the gateway did not become ready"
+  sleep 1
+done
+echo "ok"
+
+echo "== all scaffold checks passed =="

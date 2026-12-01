@@ -44,9 +44,15 @@ return 1
 log = logging.getLogger("worker")
 
 
-def connect(url):
-    """A Redis client for the consumer. Raises ValueError for a bad URL."""
+def connect(url, password=""):
+    """A Redis client for the consumer. Raises ValueError for a bad URL.
+
+    password is used as it is, without any URL decoding, and only if the URL
+    holds none.
+    """
     client = redis.Redis.from_url(url)
+    if password and not client.connection_pool.connection_kwargs.get("password"):
+        client.connection_pool.connection_kwargs["password"] = password
     # Applied after parsing so that URL parameters cannot override them. The
     # socket timeout must exceed BLOCK_MS. Command retries are off: repeating a
     # lost XAUTOCLAIM or XREADGROUP could use up attempts; the loop retries.

@@ -24,7 +24,8 @@ def install_signal_handlers(stop):
 def main():
     setup_logging()
     try:
-        client = connect(os.environ.get("REDIS_URL", ""))
+        client = connect(os.environ.get("REDIS_URL", ""),
+                         os.environ.get("REDIS_PASSWORD", ""))
     except ValueError:
         # The message may quote parts of the URL, so it is not logged.
         log.error("REDIS_URL is missing or invalid")

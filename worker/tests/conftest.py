@@ -28,7 +28,8 @@ def clean_environment(monkeypatch):
     processes they start, so that no test can reach a real API with them."""
     for name in ("GITHUB_TOKEN", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN",
                  "ANTHROPIC_BASE_URL", "ANTHROPIC_LOG", "ANTHROPIC_CUSTOM_HEADERS",
-                 "REVIEW_DRY_RUN", "NETRC"):
+                 "REVIEW_DRY_RUN", "NETRC",
+                 "REDIS_URL", "REDIS_PASSWORD"):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("NO_PROXY", "127.0.0.1,localhost")
 

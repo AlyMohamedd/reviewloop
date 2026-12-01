@@ -31,7 +31,7 @@ func TestReadyzWithRealRedis(t *testing.T) {
 	if err != nil {
 		t.Fatalf("connection string: %v", err)
 	}
-	client, err := newRedisClient(url)
+	client, err := newRedisClient(url, "")
 	if err != nil {
 		t.Fatalf("new redis client: %v", err)
 	}
@@ -59,7 +59,7 @@ func TestReadyzTimesOutOnUnresponsiveRedis(t *testing.T) {
 	// Connections complete in the kernel backlog and are never answered.
 	defer listener.Close()
 
-	client, err := newRedisClient("redis://" + listener.Addr().String())
+	client, err := newRedisClient("redis://"+listener.Addr().String(), "")
 	if err != nil {
 		t.Fatalf("new redis client: %v", err)
 	}
@@ -85,7 +85,7 @@ func TestNewRedisClientRejectsBadURL(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			_, err := newRedisClient(tt.url)
+			_, err := newRedisClient(tt.url, "s3cret")
 			if err == nil {
 				t.Fatal("expected an error")
 			}

@@ -29,7 +29,7 @@ command -v curl >/dev/null 2>&1 || fail "curl is not installed or not on PATH"
 
 for service in redis gateway worker; do
   ids=$(docker compose ps --status running -q "$service") ||
-    fail "docker compose failed (see above). Is Docker running?"
+    fail "docker compose failed (see above). Is Docker running, and is REDIS_PASSWORD set in .env?"
   [ -n "$ids" ] ||
     fail "the $service is not running. Start the stack with: docker compose up -d --build"
 done

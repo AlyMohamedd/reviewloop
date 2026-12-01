@@ -14,6 +14,10 @@ override=scripts/.smoke-test-override.yml
 fake_bin=scripts/.smoke-test-bin
 export COMPOSE_FILE="docker-compose.yml,$override"
 unset WEBHOOK_SECRET
+# Shell values override .env in compose. The password holds spaces and
+# characters that are special to shells, .env files, URLs and redis.conf.
+export REDIS_URL=redis://redis:6379/0
+export REDIS_PASSWORD='smoke redis p@ss $x #1 "dq" '\''sq'\'' \ end'
 
 # Made-up values. The secret starts with "/" and holds spaces and shell
 # characters, which signing must pass through unchanged.
@@ -61,6 +65,7 @@ run_smoke() {
   status=0
   out=$(env "$@" bash scripts/smoke.sh 2>&1) || status=$?
   elapsed=$((SECONDS - start))
+  expect_hidden "$REDIS_PASSWORD"
 }
 
 expect_pass() {
@@ -109,6 +114,20 @@ for id in "$first" "$second"; do
   [ "$count" = 1 ] || fail "expected one review for $id, found $count"
 done
 echo "ok (${elapsed}s)"
+
+echo "== redis password =="
+reply=$(docker compose exec -T redis env -u REDISCLI_AUTH redis-cli ping 2>&1 | tr -d '\r')
+[[ $reply == *NOAUTH* ]] || fail "unauthenticated PING was answered: $reply"
+for service in redis gateway worker; do
+  logs=$(docker compose logs --no-color "$service" 2>&1)
+  [[ $logs != *"smoke redis p@ss"* ]] || fail "the $service log contains the Redis password"
+done
+id=$(docker compose ps -q redis | tr -d '\r')
+args=$(docker inspect -f '{{json .Config.Entrypoint}} {{json .Config.Cmd}} {{json .Config.Healthcheck}}' "$id")
+args+=$(docker top "$id")
+[[ $args != *"smoke redis p@ss"* ]] ||
+  fail "the Redis password is in the command, health check or process list"
+echo "ok"
 
 echo "== python signing when openssl does not work =="
 mkdir -p "$fake_bin"
