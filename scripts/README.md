@@ -1,3 +1,36 @@
 # scripts
 
-Helper scripts. The end-to-end smoke test (smoke.sh) is added in ticket M1-10.
+## smoke.sh: end-to-end smoke test
+
+Sends a signed webhook to the running stack, sends it again under the same delivery ID (expecting `duplicate`), and waits for the worker to log exactly one dry-run review. It gives up after 30 seconds. Run it in Git Bash on Windows, or bash on Linux, from a fresh clone:
+
+```bash
+cp .env.example .env
+docker compose up -d --build
+bash scripts/smoke.sh
+```
+
+It needs Docker with Compose 2.24 or newer, curl, and openssl or Python 3.
+
+The stack's configuration (`.env`) must have:
+
+| Variable | Value |
+|---|---|
+| `WEBHOOK_SECRET` | not empty (the example's placeholder is enough locally) |
+| `REDIS_URL` | the compose Redis, as in the example |
+| `REVIEW_DRY_RUN` | `true`, or unset |
+| `GITHUB_TOKEN` | empty |
+| `ANTHROPIC_API_KEY` | empty |
+
+The fixture's repository is made up, so the script refuses to run against a worker that is in live mode or has a token or an API key. After changing `.env`, run `docker compose up -d`.
+
+The webhook is signed with `WEBHOOK_SECRET` from your shell if it is set there, otherwise with the running gateway's value. The secret is not printed. It is briefly visible, hex encoded, in the local process list while openssl runs.
+
+## fixtures
+
+`fixtures/pull_request.opened.json` is a copy of `gateway/testdata/pull_request.opened.json`. It is hand-built to resemble a GitHub `pull_request` delivery and holds only fictitious data.
+
+## Other scripts
+
+- `test-smoke.sh`: tests `smoke.sh` against a real compose stack in its own project. Stop any running stack first.
+- `test-scaffold.sh`: checks that the compose stack starts.
