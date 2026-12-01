@@ -9,7 +9,8 @@ from pathlib import Path
 
 import pytest
 
-from conftest import add_job, dead_entries, pending, wait_until
+from conftest import (add_job, dead_entries, pending, wait_for_exit, wait_for_log,
+                      wait_for_process, wait_until_ready)
 from worker_process import COMPLETED_KEY, STARTED_KEY
 
 TESTS = Path(__file__).resolve().parent
@@ -55,7 +56,8 @@ def log_lines(process):
 def test_job_of_a_killed_worker_is_redelivered_and_completed(client, redis_url, spawn):
     _, job = add_job(client)
     victim = spawn([TESTS / "worker_process.py", "hang", redis_url, "worker-1"])
-    [started] = wait_until(lambda: records(client, STARTED_KEY), message="job start")
+    wait_until_ready(victim)
+    [started] = wait_for_process(victim, lambda: records(client, STARTED_KEY), "job start")
 
     # The PID the worker reported: on Windows the venv python.exe is a launcher.
     os.kill(started["pid"], getattr(signal, "SIGKILL", signal.SIGTERM))
@@ -65,9 +67,10 @@ def test_job_of_a_killed_worker_is_redelivered_and_completed(client, redis_url, 
     [left] = pending(client)
     assert (left["consumer"], left["times_delivered"]) == (b"worker-1", 1)
 
-    spawn([TESTS / "worker_process.py", "complete", redis_url, "worker-2"])
-    [done] = wait_until(lambda: records(client, COMPLETED_KEY), message="completion")
-    wait_until(lambda: not pending(client), message="ack")
+    second = spawn([TESTS / "worker_process.py", "complete", redis_url, "worker-2"])
+    wait_until_ready(second)
+    [done] = wait_for_process(second, lambda: records(client, COMPLETED_KEY), "completion")
+    wait_for_process(second, lambda: not pending(client), "ack")
 
     assert done["worker"] == "worker-2"
     assert done["delivery_id"] == job["delivery_id"]
@@ -80,12 +83,13 @@ def test_job_that_crashes_the_process_is_not_run_a_fourth_time(client, redis_url
 
     for attempt in range(1, 4):
         process = spawn([TESTS / "worker_process.py", "crash", redis_url, "worker"])
-        assert process.wait(timeout=20) == 70
+        assert wait_for_exit(process) == 70
         assert len(records(client, STARTED_KEY)) == attempt
 
     assert dead_entries(client) == []
-    spawn([TESTS / "worker_process.py", "crash", redis_url, "worker"])
-    [dead] = wait_until(lambda: dead_entries(client), message="dead letter")
+    last = spawn([TESTS / "worker_process.py", "crash", redis_url, "worker"])
+    wait_until_ready(last)
+    [dead] = wait_for_process(last, lambda: dead_entries(client), "dead letter")
 
     assert [r["deliveries"] for r in records(client, STARTED_KEY)] == [1, 2, 3]
     assert json.loads(dead[b"payload"]) == job
@@ -97,11 +101,12 @@ def test_job_that_crashes_the_process_is_not_run_a_fourth_time(client, redis_url
 def test_main_processes_a_job_and_exits_cleanly_on_sigterm(client, redis_url, spawn):
     _, job = add_job(client)
     process = spawn([WORKER / "main.py"], env={"REDIS_URL": redis_url})
-    wait_until(lambda: "job completed" in process.log.read_text("utf-8"), message="job")
+    wait_until_ready(process)
+    wait_for_log(process, "job completed", "the job")
 
     process.send_signal(signal.SIGTERM)
 
-    assert process.wait(timeout=10) == 0
+    assert wait_for_exit(process, timeout=10) == 0
     lines = log_lines(process)
     assert lines[-1]["msg"] == "worker stopped"
     job_lines = [line for line in lines if "entry_id" in line]
@@ -113,8 +118,9 @@ def test_main_logs_json_and_processes_a_job(client, redis_url, spawn):
     _, job = add_job(client)
     process = spawn([WORKER / "main.py"], env={"REDIS_URL": redis_url})
 
-    wait_until(lambda: "job completed" in process.log.read_text("utf-8"), message="job")
-    wait_until(lambda: not pending(client), message="ack")
+    wait_until_ready(process)
+    wait_for_log(process, "job completed", "the job")
+    wait_for_process(process, lambda: not pending(client), "ack")
 
     completed = [line for line in log_lines(process) if line["msg"] == "job completed"]
     assert completed[0]["delivery_id"] == job["delivery_id"]
@@ -130,7 +136,28 @@ def test_main_logs_json_and_processes_a_job(client, redis_url, spawn):
 def test_main_rejects_a_bad_redis_url_without_echoing_it(spawn, url):
     process = spawn([WORKER / "main.py"], env={"REDIS_URL": url})
 
-    assert process.wait(timeout=20) == 1
+    assert wait_for_exit(process) == 1
     output = process.log.read_text("utf-8")
     assert "hunter2" not in output
     assert log_lines(process)[-1]["level"] == "ERROR"
+
+
+def test_a_worker_that_exits_before_it_is_ready_fails_at_once_and_shows_its_output(spawn):
+    process = spawn(["-c", "print('boom: cannot start'); raise SystemExit(3)"])
+
+    with pytest.raises(AssertionError) as failed:
+        wait_until_ready(process)
+
+    assert "exited with 3" in str(failed.value)
+    assert "boom: cannot start" in str(failed.value)
+
+
+def test_a_worker_that_never_becomes_ready_fails_with_its_output(spawn):
+    process = spawn(["-c", "import time; print('still importing', flush=True); time.sleep(60)"])
+
+    with pytest.raises(AssertionError) as failed:
+        wait_for_log(process, "worker started", "the worker to start", timeout=1.5)
+
+    assert "timed out after 1.5s" in str(failed.value)
+    assert "still running" in str(failed.value)
+    assert "still importing" in str(failed.value)

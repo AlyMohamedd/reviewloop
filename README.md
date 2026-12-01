@@ -199,6 +199,8 @@ cd ..
 
 The same commands work in PowerShell. `python` must be Python 3.12; on Windows, `py -3.12 -m venv .venv` selects it explicitly. The tests take a few minutes.
 
+The tests that start a real worker process wait for its `worker started` log line for up to 120 seconds before they time the job itself, because importing the Anthropic SDK took 12 to 13 seconds on a slow Windows machine. A process that exits or never becomes ready fails the test at once or after that wait, and the failure message shows its output.
+
 By default the tests start a `redis:7-alpine` container with the docker CLI and remove it afterwards. The password tests always start a second, password-protected one, and are skipped if there is no docker CLI. To use another server for the other tests, set `TEST_REDIS_URL`. It **must be disposable**, since the tests delete `reviews:jobs` and `reviews:dead`; do not point it at the Compose Redis.
 
 ~~~bash
