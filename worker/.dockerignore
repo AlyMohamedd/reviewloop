@@ -1,0 +1,8 @@
+# Only requirements.txt and the worker sources are needed to build.
+.venv/
+tests/
+**/__pycache__/
+.pytest_cache/
+pytest.ini
+.env
+README.md

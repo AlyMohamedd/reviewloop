@@ -1,0 +1,42 @@
+"""Entry point of the ReviewLoop worker."""
+
+import logging
+import os
+import signal
+import socket
+import sys
+
+from consumer import Consumer, Stop, connect
+from handler import handle_job
+from logs import setup_logging
+
+log = logging.getLogger("worker")
+
+
+def install_signal_handlers(stop):
+    """Finish the current job, then exit, on SIGTERM or SIGINT."""
+    for signum in (signal.SIGTERM, signal.SIGINT):
+        signal.signal(signum, lambda *_: stop.request())
+
+
+def main():
+    setup_logging()
+    try:
+        client = connect(os.environ.get("REDIS_URL", ""))
+    except ValueError:
+        # The message may quote parts of the URL, so it is not logged.
+        log.error("REDIS_URL is missing or invalid")
+        return 1
+
+    stop = Stop()
+    install_signal_handlers(stop)
+    name = f"{socket.gethostname()}-{os.getpid()}"
+    log.info("worker started", extra={"consumer": name})
+    Consumer(client, handle_job, name).run(stop)
+    client.close()
+    log.info("worker stopped")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

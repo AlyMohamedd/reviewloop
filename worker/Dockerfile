@@ -1,3 +1,13 @@
-# PLACEHOLDER for ticket M1-01. Replaced in M1-06 with the Python worker image.
-FROM alpine:3.20
-CMD ["sh", "-c", "echo 'worker placeholder: implemented in M1-06' && sleep infinity"]
+FROM python:3.12-slim AS build
+COPY requirements.txt /tmp/requirements.txt
+RUN python -m venv /opt/venv \
+    && /opt/venv/bin/pip install --no-cache-dir --disable-pip-version-check -r /tmp/requirements.txt
+
+FROM python:3.12-slim
+COPY --from=build /opt/venv /opt/venv
+WORKDIR /app
+COPY *.py ./
+ENV PATH=/opt/venv/bin:$PATH PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1
+USER 10001:10001
+# Exec form: Python is PID 1 and receives SIGTERM.
+CMD ["python", "main.py"]
