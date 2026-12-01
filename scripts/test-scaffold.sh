@@ -92,7 +92,7 @@ echo "ok"
 
 echo "== the gateway reaches redis with the password =="
 deadline=$((SECONDS + 30))
-until docker compose exec -T gateway wget -q -O /dev/null http://127.0.0.1:8080/readyz 2>/dev/null; do
+until docker compose exec -T gateway wget -q -O - http://127.0.0.1:8080/readyz >/dev/null 2>&1; do
   [ $SECONDS -lt $deadline ] || fail "the gateway did not become ready"
   sleep 1
 done
