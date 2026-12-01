@@ -22,6 +22,10 @@ type pinger interface {
 }
 
 func newHandler(redis pinger, queue enqueuer, secret []byte) http.Handler {
+	return newHandlerWithLimiter(redis, queue, secret, newBodyLimiter(bodyBudget, smallBody, bodyHeadroom))
+}
+
+func newHandlerWithLimiter(redis pinger, queue enqueuer, secret []byte, limiter *bodyLimiter) http.Handler {
 	mux := http.NewServeMux()
 
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
@@ -39,18 +43,46 @@ func newHandler(redis pinger, queue enqueuer, secret []byte) http.Handler {
 		writeStatus(w, http.StatusOK, "ready")
 	})
 
-	mux.HandleFunc("POST /webhooks/github", webhookHandler(queue, secret))
+	mux.HandleFunc("POST /webhooks/github", webhookHandler(queue, secret, limiter))
 
 	return mux
 }
 
-func webhookHandler(queue enqueuer, secret []byte) http.HandlerFunc {
+func webhookHandler(queue enqueuer, secret []byte, limiter *bodyLimiter) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		logger := slog.With("delivery_id", r.Header.Get("X-GitHub-Delivery"))
 
+		// A declared length over the limit is refused without reading anything.
+		if r.ContentLength > maxBodyBytes {
+			logger.Warn("webhook rejected", "reason", "body too large")
+			w.Header().Set("Connection", "close")
+			writeStatus(w, http.StatusRequestEntityTooLarge, "payload_too_large")
+			return
+		}
+
+		// Reserve the memory the body may take before reading any of it: its
+		// declared length, or the whole limit when the length is not known
+		// (chunked). Nothing is queued, and the body is not read, when it does
+		// not fit. The reservation is released on every way out, a panic
+		// included, and is held until the handler returns, so it also covers
+		// the decoding below.
+		weight := r.ContentLength
+		if weight < 0 {
+			weight = maxBodyBytes
+		}
+		if !limiter.tryAcquire(weight) {
+			logger.Warn("webhook refused", "reason", "too much request body data in flight",
+				"content_length", r.ContentLength)
+			w.Header().Set("Retry-After", "1")
+			w.Header().Set("Connection", "close")
+			writeStatus(w, http.StatusServiceUnavailable, "busy")
+			return
+		}
+		defer limiter.release(weight)
+
 		// The signature covers the raw bytes, so nothing may parse the body
 		// before it is verified.
-		body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxBodyBytes))
+		body, err := readBody(w, r)
 		if err != nil {
 			var tooLarge *http.MaxBytesError
 			if errors.As(err, &tooLarge) {
@@ -98,6 +130,43 @@ func webhookHandler(queue enqueuer, secret []byte) http.HandlerFunc {
 			"pr_number", reviewJob.PRNumber, "head_sha", reviewJob.HeadSHA, "action", reviewJob.Action)
 		writeStatus(w, http.StatusAccepted, "queued")
 	}
+}
+
+// readBody reads the whole body into one buffer that is exactly as large as the
+// reservation: the declared length, or maxBodyBytes when it is not known. It
+// never grows or copies, so the reservation is the memory held.
+func readBody(w http.ResponseWriter, r *http.Request) ([]byte, error) {
+	reader := http.MaxBytesReader(w, r.Body, maxBodyBytes)
+	if r.ContentLength >= 0 {
+		buf := make([]byte, r.ContentLength)
+		_, err := io.ReadFull(reader, buf)
+		if err == io.ErrUnexpectedEOF {
+			err = errors.New("body shorter than Content-Length")
+		}
+		return buf, err
+	}
+	buf := make([]byte, maxBodyBytes)
+	n := 0
+	for n < len(buf) {
+		m, err := reader.Read(buf[n:])
+		n += m
+		if err == io.EOF {
+			return buf[:n], nil
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
+	// The buffer is full: the body is at the limit only if nothing follows.
+	var one [1]byte
+	m, err := reader.Read(one[:])
+	if m > 0 {
+		return nil, &http.MaxBytesError{Limit: maxBodyBytes}
+	}
+	if err == io.EOF {
+		return buf, nil
+	}
+	return nil, err
 }
 
 func writeStatus(w http.ResponseWriter, code int, status string) {

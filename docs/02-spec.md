@@ -25,6 +25,7 @@ Headers used: X-GitHub-Event, X-GitHub-Delivery, X-Hub-Signature-256.
 7. Dedupe: set the Redis key "dedupe:<delivery-id>" with SET NX and a 24 hour expiry. If the key already exists, return **200** with {"status":"duplicate"}.
 8. Add a job to the stream "reviews:jobs" and return **202** with {"status":"queued"}.
 9. If Redis is unavailable, return **503** and do not leave a dedupe key behind.
+10. Memory limit: the body is read into memory before the sender is authenticated, so the memory held by bodies being read is capped. The cap is a constant, 128 MiB in total (large bodies, over 1 MiB, may use all but the last 8 MiB, so normal webhooks still get in). Each request reserves its declared Content-Length before any of the body is read, or 25 MiB if the length is not declared, and gives it back when the handler ends. A request that does not fit is refused at once, without reading its body, with **503**, `Retry-After: 1` and {"status":"busy"}; nothing is enqueued and no dedupe key is written. A declared length over 25 MiB returns **413** without reading the body. /healthz and /readyz take no part of the cap.
 
 The gateway never calls GitHub or Claude. It must acknowledge the webhook quickly. Target: under 100 ms at the 95th percentile on a local machine.
 

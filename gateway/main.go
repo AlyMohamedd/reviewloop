@@ -23,17 +23,25 @@ func main() {
 	}
 	defer client.Close()
 
-	server := &http.Server{
-		Addr:              listenAddr,
-		Handler:           newHandler(redisPinger{client}, redisQueue{client}, webhookSecret()),
-		ReadHeaderTimeout: 5 * time.Second,
-		ReadTimeout:       10 * time.Second,
-		WriteTimeout:      10 * time.Second,
-		IdleTimeout:       60 * time.Second,
-	}
+	server := newServer(listenAddr, newHandler(redisPinger{client}, redisQueue{client}, webhookSecret()))
 	slog.Info("gateway listening", "addr", listenAddr)
 	if err := server.ListenAndServe(); err != nil {
 		slog.Error("server stopped", "error", err.Error())
 		os.Exit(1)
+	}
+}
+
+// newServer applies the connection timeouts. ReadTimeout runs from the moment
+// the connection is accepted (or the previous response was written) until the
+// whole request, body included, has been read, so a client that stalls while
+// uploading cannot hold its body reservation for longer than that.
+func newServer(addr string, handler http.Handler) *http.Server {
+	return &http.Server{
+		Addr:              addr,
+		Handler:           handler,
+		ReadHeaderTimeout: 5 * time.Second,
+		ReadTimeout:       10 * time.Second,
+		WriteTimeout:      10 * time.Second,
+		IdleTimeout:       60 * time.Second,
 	}
 }
