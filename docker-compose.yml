@@ -34,6 +34,9 @@ services:
 
   worker:
     build: ./worker
+    # A job that takes the process down is retried after the restart, and is
+    # dead-lettered once its attempts are used up.
+    restart: unless-stopped
     env_file:
       - path: .env
         required: false

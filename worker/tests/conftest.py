@@ -1,0 +1,128 @@
+"""Shared fixtures: a real Redis, taken from TEST_REDIS_URL or started with docker.
+
+TEST_REDIS_URL must point at a disposable Redis: the tests delete the
+reviews:jobs and reviews:dead keys.
+"""
+
+import json
+import os
+import subprocess
+import threading
+import time
+import uuid
+
+import pytest
+import redis
+
+from consumer import DEAD_STREAM, GROUP, JOB_STREAM, Consumer, Stop, connect
+
+# Short enough to keep tests quick, long enough that a running attempt is not
+# mistaken for a stale one by the test that runs it.
+CLAIM_IDLE_MS = 200
+
+
+def wait_until(condition, timeout=15.0, interval=0.02, message="condition"):
+    deadline = time.monotonic() + timeout
+    while True:
+        result = condition()
+        if result:
+            return result
+        if time.monotonic() > deadline:
+            raise AssertionError(f"timed out waiting for {message}")
+        time.sleep(interval)
+
+
+def _docker(*args):
+    done = subprocess.run(
+        ["docker", *args], capture_output=True, text=True, timeout=180, check=False
+    )
+    if done.returncode != 0:
+        raise RuntimeError(f"docker {args[0]} failed: {done.stderr.strip()}")
+    return done.stdout.strip()
+
+
+@pytest.fixture(scope="session")
+def redis_url():
+    url = os.environ.get("TEST_REDIS_URL")
+    if url:
+        yield url
+        return
+
+    name = f"reviewloop-test-redis-{uuid.uuid4().hex[:8]}"
+    _docker("run", "-d", "--rm", "--name", name, "-p", "127.0.0.1::6379", "redis:7-alpine")
+    try:
+        port = _docker("port", name, "6379/tcp").splitlines()[0].rsplit(":", 1)[1]
+        url = f"redis://127.0.0.1:{port}/0"
+        client = redis.Redis.from_url(url)
+
+        def ready():
+            try:
+                return client.ping()
+            except redis.RedisError:
+                return False
+
+        wait_until(ready, timeout=30, interval=0.1, message="test Redis")
+        client.close()
+        yield url
+    finally:
+        _docker("rm", "-f", name)
+
+
+@pytest.fixture
+def client(redis_url):
+    conn = connect(redis_url)
+    conn.delete(JOB_STREAM, DEAD_STREAM)
+    yield conn
+    conn.delete(JOB_STREAM, DEAD_STREAM)
+    conn.close()
+
+
+def job_payload(**overrides):
+    job = {
+        "delivery_id": str(uuid.uuid4()),
+        "repo": "octo-org/example",
+        "pr_number": 42,
+        "head_sha": "a" * 40,
+        "action": "opened",
+        "enqueued_at": "2026-12-01T15:04:05Z",
+    }
+    job.update(overrides)
+    return job
+
+
+def add_job(client, **overrides):
+    job = job_payload(**overrides)
+    entry_id = client.xadd(JOB_STREAM, {"payload": json.dumps(job)})
+    return entry_id, job
+
+
+def pending(client):
+    """Pending entries of the group, as redis-py returns them."""
+    return client.xpending_range(JOB_STREAM, GROUP, min="-", max="+", count=100)
+
+
+def dead_entries(client):
+    return [fields for _, fields in client.xrange(DEAD_STREAM)]
+
+
+def make_consumer(client, handler, name="test-worker", **kwargs):
+    kwargs.setdefault("claim_idle_ms", CLAIM_IDLE_MS)
+    kwargs.setdefault("block_ms", 50)
+    return Consumer(client, handler, name, **kwargs)
+
+
+class Running:
+    """A consumer loop on a background thread."""
+
+    def __init__(self, consumer):
+        self.stop = Stop()
+        self.thread = threading.Thread(target=consumer.run, args=(self.stop,), daemon=True)
+
+    def __enter__(self):
+        self.thread.start()
+        return self
+
+    def __exit__(self, *exc):
+        self.stop.request()
+        self.thread.join(timeout=15)
+        assert not self.thread.is_alive(), "consumer did not stop"
