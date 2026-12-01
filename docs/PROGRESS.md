@@ -36,3 +36,19 @@ Running log of what each Milestone 1 ticket did, decisions made, and anything le
 - Verified on the compose stack from a clean clone of the branch: with no `.env`, all services start, the startup warning is logged and webhooks get 401. With a throwaway `.env`, a valid signature got 501; wrong, missing, malformed and altered-body cases got 401; a body one byte over the limit got 413.
 - Not verified: a real delivery from GitHub, and a near-limit upload over a slow network against the existing 10 second read timeout.
 - Left: AC 2 is covered for the status code; "creates no entry" holds because nothing enqueues yet, and M1-05 should test it against Redis.
+
+## M1-04: Gateway event filtering and job mapping
+
+- Added `gateway/events.go`: the `job` struct (JSON names from the spec's job contract) and `mapEvent`, which filters in the spec's order (event type, action, draft, required fields). It runs only after the signature passes.
+- `POST /webhooks/github` now returns 200 `{"status":"ignored"}` for non-`pull_request` events, other actions and drafts, and 400 `{"status":"bad_request"}` for malformed JSON or missing or invalid required fields. A reviewable pull request still returns 501 until M1-05, so nothing is reported as queued before it is. The job is built and logged, not enqueued.
+- Decision: a missing `X-GitHub-Delivery` header returns 400, because the job and dedupe key need it. It is checked with the other required fields, so ignored events without it still get 200. Any non-empty value is accepted; the UUID format is not enforced.
+- Decision: a missing `X-GitHub-Event` header is "not pull_request" and returns 200 ignored. Other events are not parsed, so a non-JSON body on them is also ignored.
+- Decision: a `pull_request` payload with a missing or empty `action` returns 400, not ignored. An ignored action or a draft returns 200 even if other fields are missing. An absent `draft` field counts as not a draft, since the job contract does not include it. A field of the wrong JSON type that the gateway reads returns 400 even if the event would otherwise be ignored.
+- Decision: required fields are `repository.full_name` (the base repository, also for forks) as `owner/name` using only letters, digits, `_`, `.` and `-`, with no `.` or `..` part; a positive integer `pull_request.number`; and a 40 hex character `pull_request.head.sha`. `enqueued_at` is UTC RFC 3339 to the second, stamped at mapping time.
+- Decision: only the `application/json` webhook content type is supported. A form-encoded delivery of a `pull_request` event returns 400.
+- Fixtures: `gateway/testdata/*.json` are hand-built to resemble GitHub `pull_request`, `ping` and `push` payloads, with only fictitious data. They are **not** recorded from GitHub (no recorded payloads were available) and are trimmed, so the ticket's "recorded GitHub payload fixtures" is met only in this substitute form.
+- Tests: table-driven handler tests for each filter outcome and status code, job mapping for the four accepted actions, and the exact job JSON. The M1-03 signature tests now expect 200 ignored for authentic requests that send no event header.
+- Verified: `go vet ./...`, `go test -count=1 ./...` and `go test -count=1 -race ./...` pass on local Go 1.27.4; `bash scripts/test-scaffold.sh` passes.
+- Verified on the compose stack from a clean clone of the branch: with no `.env`, a signed-with-a-guess webhook got 401. With a throwaway `.env`, every fixture and the malformed, missing-field, missing-delivery and wrong-signature cases got the expected status, Redis held no keys, and the secret did not appear in gateway logs.
+- Not verified: behavior against real GitHub payloads or a real delivery.
+- Left: AC 4 is covered for status codes; "creates no entry" holds because nothing enqueues yet, and M1-05 should test it against Redis.
