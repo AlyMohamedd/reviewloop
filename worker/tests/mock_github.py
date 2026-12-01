@@ -1,8 +1,13 @@
 """A local HTTP server that stands in for the GitHub API."""
 
+import json
+import re
 import threading
 from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qs, urlsplit
+
+_COMMENTS_PATH = re.compile(r"/repos/[^/]+/[^/]+/issues/\d+/comments")
 
 
 @dataclass
@@ -19,13 +24,25 @@ class Reply:
 
 class MockGitHub:
     """Serves `reply` to every GET and `post_reply` to every POST, and records
-    what was asked."""
+    what was asked.
+
+    Two GET paths are modelled: `/user` (the token's owner, `user`, or
+    `user_reply`) and an issue's comments (the stored `comments`, paginated by
+    per_page and page with a Link header, or `list_reply`). A POST answered 201
+    stores a comment authored by `user`; with `drop_post_reply` the connection
+    is closed after storing it, as with a lost reply."""
 
     def __init__(self):
         self.reply = Reply()
         self.requests = []  # GETs: (path, headers with lower-case names)
         self.post_reply = Reply(status=201, body=b'{"id": 1}', content_type="application/json")
         self.posts = []  # (path, headers with lower-case names, body bytes)
+        self.user = {"id": 1000, "login": "reviewloop-bot"}
+        self.user_reply = None
+        self.comments = []  # dicts as GitHub returns them
+        self.list_reply = None
+        self.max_per_page = 100
+        self.drop_post_reply = False
         self._closing = threading.Event()
         mock = self
 
@@ -40,7 +57,7 @@ class MockGitHub:
                 mock.requests.append((self.path, headers))
                 self.close_connection = True
                 try:
-                    mock._send(self, mock.reply)
+                    mock._send(self, mock._route(self.path))
                 except OSError:
                     pass  # the client gave up
 
@@ -49,6 +66,11 @@ class MockGitHub:
                 body = self.rfile.read(int(headers.get("content-length", 0)))
                 mock.posts.append((self.path, headers, body))
                 self.close_connection = True
+                if mock.post_reply.status == 201:
+                    mock.comments.append({"id": 5000 + len(mock.comments), "user": mock.user,
+                                          "body": json.loads(body)["body"]})
+                if mock.drop_post_reply:
+                    return  # nothing is sent: the connection is closed
                 try:
                     mock._send(self, mock.post_reply)
                 except OSError:
@@ -57,6 +79,27 @@ class MockGitHub:
         self._server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         self._server.daemon_threads = True
         self.url = f"http://127.0.0.1:{self._server.server_address[1]}"
+
+    def _route(self, target):
+        url = urlsplit(target)
+        if url.path == "/user":
+            return self.user_reply or Reply(
+                body=json.dumps(self.user).encode(), content_type="application/json")
+        if _COMMENTS_PATH.fullmatch(url.path):
+            return self.list_reply or self._comments_page(url)
+        return self.reply
+
+    def _comments_page(self, url):
+        query = parse_qs(url.query)
+        size = min(int(query.get("per_page", ["30"])[0]), self.max_per_page)
+        page = int(query.get("page", ["1"])[0])
+        shown = self.comments[(page - 1) * size:page * size]
+        headers = {}
+        if page * size < len(self.comments):
+            headers["Link"] = (f'<{self.url}{url.path}?per_page={size}&page={page + 1}>; '
+                               'rel="next"')
+        return Reply(body=json.dumps(shown).encode(), headers=headers,
+                     content_type="application/json")
 
     def _send(self, handler, reply):
         if self._closing.wait(reply.delay):

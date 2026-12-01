@@ -6,19 +6,27 @@ or HTML.
 
 Every failure raises CommentError and nothing is retried or waited for here: the
 queue redelivers the job.
+
+A job can run twice (a lost reply, a lost acknowledgement), so before the review
+the handler asks find_posted_comment whether this token's own account already
+commented on the pull request for this head commit. Every comment starts with a
+hidden marker line that says so. See docs/PROGRESS.md (H-05) for what that does
+and does not cover.
 """
 
+import json
 import logging
 import os
 import re
 import textwrap
+import time
 import unicodedata
 
 import requests
 from urllib3.exceptions import HTTPError
 
 from diff_fetcher import API_URL, API_VERSION, bearer_auth, rate_limit_headers
-from jobs import is_valid_repo
+from jobs import is_valid_repo, is_valid_sha
 
 # The message of the dry-run log line, whose "body" field is the comment.
 # M1-10's smoke test waits for it.
@@ -36,6 +44,18 @@ _WRAP_WIDTH = 90
 CONNECT_TIMEOUT = 3
 READ_TIMEOUT = 7
 
+# Finding an earlier comment. The lookup runs before the review, inside the job's
+# 45 seconds (it only shortens the time the review has), so it adds nothing to the
+# 55 seconds that end with the POST. It is not retried: a failure fails the job.
+LOOKUP_BUDGET = 6  # seconds for /user and all pages together, checked between reads
+LOOKUP_CONNECT_TIMEOUT = 2
+LOOKUP_READ_TIMEOUT = 3
+PAGE_SIZE = 100  # GitHub's maximum
+MAX_PAGES = 10  # up to 1000 comments; more fails the job rather than guess
+MAX_PAGE_BYTES = 20 * 1024 * 1024
+_CHUNK_BYTES = 64 * 1024
+
+_NEXT_LINK = re.compile(r'<([^<>]*)>\s*;\s*rel="?next"?')
 _BACKTICKS = re.compile(r"`+")
 
 log = logging.getLogger("worker")
@@ -90,9 +110,25 @@ def _code_span(text):
     return f"{fence}{text}{fence}"
 
 
-def format_comment(review):
-    """The Markdown body of the summary comment, at most MAX_BODY_BYTES long."""
-    parts = ["## ReviewLoop review"]
+def marker_for(job):
+    """The hidden first line of every comment: an HTML comment, which GitHub keeps
+    in the stored body and does not show. Built only from the job's fields after
+    checking them, never from review text, and it cannot contain "-->"."""
+    if not (isinstance(job.repo, str) and is_valid_repo(job.repo)):
+        raise CommentError("invalid repository name")
+    if type(job.pr_number) is not int or job.pr_number <= 0:
+        raise CommentError("invalid pull request number")
+    if not (isinstance(job.head_sha, str) and is_valid_sha(job.head_sha)):
+        raise CommentError("invalid head commit")
+    return (f"<!-- reviewloop:v1 repo={job.repo.lower()} pr={job.pr_number} "
+            f"head={job.head_sha.lower()} -->")
+
+
+def format_comment(review, job=None):
+    """The Markdown body of the summary comment, at most MAX_BODY_BYTES long.
+    With a job, its marker is the first line."""
+    parts = [] if job is None else [marker_for(job)]
+    parts.append("## ReviewLoop review")
     if review.sample:
         parts.append("**Sample review:** this is about ReviewLoop's built-in sample diff, "
                      "not about this pull request.")
@@ -127,7 +163,7 @@ def format_comment(review):
 
 def publish_review(job, review, *, base_url=API_URL):
     """Post the review on the pull request, or only log it in dry run."""
-    body = format_comment(review)
+    body = format_comment(review, job)
     details = {"repo": job.repo, "pr_number": job.pr_number, "reviewer": review.reviewer,
                "findings": len(review.findings), "truncated": review.truncated,
                "sample": review.sample}
@@ -192,3 +228,160 @@ def _check_response(response):
         details = "".join(f" {name}={value}" for name, value in limits.items())
         raise RateLimited(f"GitHub rate limit reached: HTTP {status}{details}")
     raise CommentError(f"GitHub returned HTTP {status} to the comment")
+
+
+# Finding an earlier comment
+
+def find_posted_comment(job, *, base_url=API_URL, token=None, budget=LOOKUP_BUDGET,
+                        connect_timeout=LOOKUP_CONNECT_TIMEOUT,
+                        read_timeout=LOOKUP_READ_TIMEOUT, max_pages=MAX_PAGES):
+    """The id of the comment this token's account already made on the pull request
+    for the job's head commit, or None. In dry run nothing is requested.
+
+    The account is the one GET /user reports for the token. If GitHub says that
+    endpoint is not available to this kind of token (403 or 404) the account is
+    unknown, so no comment can be called "ours": the check is off and None is
+    returned, with a warning. Any other failure raises, and the caller must not
+    post: the comment might exist.
+    """
+    if is_dry_run():
+        return None
+    if token is None:
+        token = os.environ.get("GITHUB_TOKEN", "").strip()
+    if not token:
+        # Nothing to look up with. Posting fails for the same reason, after the
+        # review, as before.
+        return None
+    marker = marker_for(job)
+    try:
+        auth = bearer_auth(token)
+    except ValueError as exc:
+        raise CommentError(str(exc)) from None
+    get = _Getter(auth, time.monotonic() + budget, connect_timeout, read_timeout)
+
+    owner = _token_owner(get, base_url)
+    if owner is None:
+        log.warning(
+            "duplicate check is off: GitHub does not tell this token's account, so an "
+            "earlier comment cannot be recognised as ours",
+            extra={"repo": job.repo, "pr_number": job.pr_number})
+        return None
+
+    first = f"{base_url}/repos/{job.repo}/issues/{job.pr_number}/comments"
+    url = f"{first}?per_page={PAGE_SIZE}"
+    for _ in range(max_pages):
+        comments, url = _comments_page(get, url, first)
+        for item in comments:
+            if _is_ours(item, owner, marker):
+                return item["id"]
+        if url is None:
+            return None
+    raise CommentError(
+        f"more than {max_pages} pages of comments: cannot tell whether the review was posted")
+
+
+class _Getter:
+    """GET with the lookup's limits: no redirects, no netrc, and a deadline."""
+
+    def __init__(self, auth, give_up_at, connect_timeout, read_timeout):
+        self.auth, self.give_up_at = auth, give_up_at
+        self.timeouts = (connect_timeout, read_timeout)
+
+    def __call__(self, url):
+        """(status, link header, body). The body is read only for a 200. A rate
+        limit, or any failure to talk to GitHub, raises."""
+        self._check_time()
+        try:
+            with requests.get(
+                url,
+                headers={"Accept": "application/vnd.github+json",
+                         "X-GitHub-Api-Version": API_VERSION,
+                         "User-Agent": "reviewloop-worker"},
+                auth=self.auth,
+                timeout=self.timeouts,
+                # The token goes to the API URL and nowhere else.
+                allow_redirects=False,
+                stream=True,
+            ) as response:
+                status = response.status_code
+                if status != 200:
+                    limits = rate_limit_headers(response)
+                    if limits is not None:
+                        log.warning("github rate limit reached",
+                                    extra={"status": status, **limits})
+                        details = "".join(f" {name}={value}" for name, value in limits.items())
+                        raise RateLimited(f"GitHub rate limit reached: HTTP {status}{details}")
+                    return status, "", b""
+                body, size = [], 0
+                while True:
+                    self._check_time()
+                    # read1 returns what has arrived, so a slow response cannot
+                    # postpone the deadline check.
+                    data = response.raw.read1(_CHUNK_BYTES, decode_content=True)
+                    if not data:
+                        return status, response.headers.get("link", ""), b"".join(body)
+                    size += len(data)
+                    if size > MAX_PAGE_BYTES:
+                        raise CommentError("GitHub's list of comments is too large")
+                    body.append(data)
+        except (requests.RequestException, HTTPError, OSError) as exc:
+            raise CommentError(f"GitHub request failed: {type(exc).__name__}") from None
+
+    def _check_time(self):
+        if time.monotonic() > self.give_up_at:
+            raise CommentError("the lookup of earlier comments took too long: out of time")
+
+
+def _decode(body, what):
+    try:
+        return json.loads(body)
+    except (ValueError, RecursionError):
+        raise CommentError(f"GitHub's answer to the {what} is not JSON") from None
+
+
+def _token_owner(get, base_url):
+    """The numeric id of the token's account, or None if GitHub does not offer it."""
+    status, _, body = get(f"{base_url}/user")
+    if status in (403, 404):
+        return None
+    if status != 200:
+        raise CommentError(f"GitHub returned HTTP {status} to the request for the account")
+    user = _decode(body, "request for the account")
+    owner = user.get("id") if isinstance(user, dict) else None
+    if type(owner) is not int or owner <= 0:
+        raise CommentError("GitHub's answer about the token's account is not usable")
+    return owner
+
+
+def _comments_page(get, url, first):
+    """(the comments on a page, the URL of the next page or None)."""
+    status, link, body = get(url)
+    if status != 200:
+        raise CommentError(f"GitHub returned HTTP {status} to the request for the comments")
+    comments = _decode(body, "request for the comments")
+    if not isinstance(comments, list):
+        raise CommentError("GitHub's list of comments is not a list")
+    match = _NEXT_LINK.search(link)
+    if match is None:
+        return comments, None
+    # The token is only ever sent to this pull request's own comments.
+    following = match.group(1)
+    if not following.startswith(first + "?"):
+        raise CommentError("GitHub's list of comments links to an unexpected place")
+    return comments, following
+
+
+def _is_ours(item, owner, marker):
+    """Whether a listed comment is by the token's account and starts with the marker."""
+    if not isinstance(item, dict):
+        return False
+    user, body, number = item.get("user"), item.get("body"), item.get("id")
+    if not isinstance(user, dict) or type(user.get("id")) is not int or user["id"] != owner:
+        return False
+    if not isinstance(body, str) or type(number) is not int:
+        return False
+    # Only the first line counts. Review text is never there and a quote ("> ...")
+    # does not match. GitHub may store line breaks as CRLF, and a byte order mark
+    # or blank lines may precede it.
+    first_line = body.lstrip("﻿ \t\r\n").split("\n", 1)[0].strip()
+    return first_line == marker
