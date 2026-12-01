@@ -39,7 +39,8 @@ func TestWebhookSignature(t *testing.T) {
 	const body = `{"action":"opened"}`
 	valid := sign(testSecret, body)
 	const unauthorized = `{"status":"unauthorized"}`
-	const accepted = `{"status":"not_implemented"}`
+	// postWebhook sends no X-GitHub-Event, so an authentic request is ignored.
+	const authentic = `{"status":"ignored"}`
 
 	tests := []struct {
 		name      string
@@ -49,9 +50,9 @@ func TestWebhookSignature(t *testing.T) {
 		wantCode  int
 		wantBody  string
 	}{
-		{"valid signature", testSecret, body, valid, http.StatusNotImplemented, accepted},
+		{"valid signature", testSecret, body, valid, http.StatusOK, authentic},
 		// Nothing is parsed before or during verification.
-		{"valid signature, body is not JSON", testSecret, "not json", sign(testSecret, "not json"), http.StatusNotImplemented, accepted},
+		{"valid signature, body is not JSON", testSecret, "not json", sign(testSecret, "not json"), http.StatusOK, authentic},
 		{"wrong signature", testSecret, body, sign("other-secret", body), http.StatusUnauthorized, unauthorized},
 		{"missing header", testSecret, body, "", http.StatusUnauthorized, unauthorized},
 		{"malformed header", testSecret, body, "sha256=not-hex", http.StatusUnauthorized, unauthorized},
@@ -104,7 +105,7 @@ func TestWebhookBodyLimit(t *testing.T) {
 		signature string
 		wantCode  int
 	}{
-		{"at the limit", atLimit, sign(testSecret, atLimit), http.StatusNotImplemented},
+		{"at the limit", atLimit, sign(testSecret, atLimit), http.StatusOK},
 		{"over the limit, signed", overLimit, sign(testSecret, overLimit), http.StatusRequestEntityTooLarge},
 		{"over the limit, unsigned", overLimit, "", http.StatusRequestEntityTooLarge},
 	}

@@ -68,8 +68,23 @@ func webhookHandler(secret []byte) http.HandlerFunc {
 			return
 		}
 
-		// Filtering and enqueueing arrive in M1-04 and M1-05.
-		logger.Info("webhook not implemented")
+		reviewJob, ignored, err := mapEvent(r.Header.Get("X-GitHub-Event"),
+			r.Header.Get("X-GitHub-Delivery"), body, time.Now())
+		if err != nil {
+			logger.Warn("webhook rejected", "reason", err.Error())
+			writeStatus(w, http.StatusBadRequest, "bad_request")
+			return
+		}
+		if ignored != "" {
+			logger.Info("webhook ignored", "reason", ignored)
+			writeStatus(w, http.StatusOK, "ignored")
+			return
+		}
+
+		// Enqueueing arrives in M1-05. Until then, say so rather than claim the
+		// job was queued.
+		logger.Info("enqueue not implemented", "repo", reviewJob.Repo,
+			"pr_number", reviewJob.PRNumber, "head_sha", reviewJob.HeadSHA, "action", reviewJob.Action)
 		writeStatus(w, http.StatusNotImplemented, "not_implemented")
 	}
 }
