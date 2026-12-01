@@ -33,4 +33,5 @@ The webhook is signed with `WEBHOOK_SECRET` from your shell if it is set there, 
 ## Other scripts
 
 - `test-smoke.sh`: tests `smoke.sh` against a real compose stack in its own project. Stop any running stack first.
-- `test-scaffold.sh`: checks that the compose stack starts.
+- `test-scaffold.sh`: checks that the compose stack starts. It ends with `docker compose down`.
+- `run-overnight.ps1`: the unattended build runner described in [docs/05-overnight-run.md](../docs/05-overnight-run.md).
