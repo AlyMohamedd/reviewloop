@@ -25,6 +25,11 @@ class Job:
     enqueued_at: str
 
 
+def is_valid_repo(name):
+    """Whether name is an "owner/name" that is safe to put in a URL path."""
+    return _REPO.fullmatch(name) is not None
+
+
 def _decode(raw):
     if raw is None:
         raise InvalidPayload("entry has no payload field")
@@ -47,7 +52,7 @@ def parse_job(raw):
         else:
             valid = isinstance(value, str) and value != ""
             if valid and name == "repo":
-                valid = _REPO.fullmatch(value) is not None
+                valid = is_valid_repo(value)
             if valid and name == "head_sha":
                 valid = _SHA.fullmatch(value) is not None
         if not valid:

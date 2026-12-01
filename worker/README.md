@@ -2,7 +2,9 @@
 
 Python service that consumes review jobs from Redis Streams, fetches the pull-request diff, reviews it with Claude (or the stub reviewer) and posts or logs the result.
 
-Built in tickets M1-06 to M1-09. See docs/02-spec.md and docs/04-plan-m1.md. So far: the consumer loop (read, acknowledge, reclaim, dead-letter). `handler.py` is where the review pipeline plugs in; it only logs the job for now.
+Built in tickets M1-06 to M1-09. See docs/02-spec.md and docs/04-plan-m1.md. So far: the consumer loop (read, acknowledge, reclaim, dead-letter) and the diff fetcher (`diff_fetcher.py`, capped at 200 KB by whole files). `handler.py` is where the review pipeline plugs in; there is no reviewer yet.
+
+With `REVIEW_DRY_RUN` true (the default) and no `GITHUB_TOKEN`, the worker does not call GitHub: it logs a warning and uses the made-up diff in `sample_diff.py`. Set a token, or set `REVIEW_DRY_RUN=false`, to fetch the real pull-request diff.
 
 ## Tests
 

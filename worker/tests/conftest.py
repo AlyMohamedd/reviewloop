@@ -15,10 +15,26 @@ import pytest
 import redis
 
 from consumer import DEAD_STREAM, GROUP, JOB_STREAM, Consumer, Stop, connect
+from mock_github import MockGitHub
 
 # Short enough to keep tests quick, long enough that a running attempt is not
 # mistaken for a stale one by the test that runs it.
 CLAIM_IDLE_MS = 200
+
+
+@pytest.fixture(autouse=True)
+def clean_environment(monkeypatch):
+    """Keep the developer's credentials and settings out of the tests and the
+    processes they start, so that no test can reach a real API with them."""
+    for name in ("GITHUB_TOKEN", "ANTHROPIC_API_KEY", "REVIEW_DRY_RUN", "NETRC"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("NO_PROXY", "127.0.0.1,localhost")
+
+
+@pytest.fixture
+def github():
+    with MockGitHub() as server:
+        yield server
 
 
 def wait_until(condition, timeout=15.0, interval=0.02, message="condition"):
