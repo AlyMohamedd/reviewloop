@@ -86,7 +86,8 @@ def test_redacts_secret_shapes(text, secret):
     assert secret not in redact(text)
 
 
-@pytest.mark.parametrize("name", ["GITHUB_TOKEN", "ANTHROPIC_API_KEY", "WEBHOOK_SECRET"])
+@pytest.mark.parametrize("name", ["GITHUB_TOKEN", "ANTHROPIC_API_KEY", "WEBHOOK_SECRET",
+                                  "REDIS_PASSWORD"])
 def test_redacts_configured_secrets(monkeypatch, name):
     monkeypatch.setenv(name, "an-unusual-value")
     assert redact("got an-unusual-value back") == "got [REDACTED] back"

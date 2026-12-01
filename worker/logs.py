@@ -12,7 +12,8 @@ from urllib.parse import unquote, urlsplit
 
 REDACTED = "[REDACTED]"
 MAX_ERROR_LENGTH = 1000
-SECRET_VARIABLES = ("GITHUB_TOKEN", "ANTHROPIC_API_KEY", "WEBHOOK_SECRET")
+SECRET_VARIABLES = ("GITHUB_TOKEN", "ANTHROPIC_API_KEY", "WEBHOOK_SECRET",
+                    "REDIS_PASSWORD")
 
 _PATTERNS = [
     (re.compile(r"gh[pousr]_[A-Za-z0-9]{10,}"), REDACTED),

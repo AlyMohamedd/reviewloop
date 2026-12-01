@@ -1,14 +1,42 @@
 # ReviewLoop, Milestone 1 (local). Copy .env.example to .env before running:
 #   cp .env.example .env
 # Requires Docker Compose 2.24 or newer (for env_file "required: false").
+#
+# Ports are published on this machine's loopback address only, and Redis requires
+# REDIS_PASSWORD. Compose commands fail while it is empty or missing.
+
+x-redis-password: &redis-password ${REDIS_PASSWORD:?REDIS_PASSWORD is empty or missing. Set it in .env, see "Redis password" in README.md}
 
 services:
   redis:
     image: redis:7-alpine
+    environment:
+      # redis-cli authenticates with this, so "docker compose exec redis
+      # redis-cli ..." and the health check need no password argument.
+      REDISCLI_AUTH: *redis-password
+    # The password reaches the server in a configuration read from standard
+    # input, so it is not in the container's command or in any process's
+    # arguments. "$$" is a literal "$" for the shell.
+    entrypoint:
+      - /bin/sh
+      - -c
+      - |
+        case "$$REDISCLI_AUTH" in
+          *[[:cntrl:]]*)
+            echo "REDIS_PASSWORD must not contain tabs, line breaks or other control characters" >&2
+            exit 1 ;;
+        esac
+        # Escape backslashes and double quotes for the quoted value below. A
+        # line Redis cannot parse would be printed to the log, password and all.
+        escaped=$$(printf '%s\n' "$$REDISCLI_AUTH" | sed 's/[\\"]/\\&/g')
+        exec docker-entrypoint.sh redis-server - <<EOF
+        requirepass "$$escaped"
+        EOF
     ports:
-      - "6379:6379"
+      - "127.0.0.1:6379:6379"
     healthcheck:
-      test: ["CMD", "redis-cli", "ping"]
+      # redis-cli exits 0 even when it is refused, so check the reply.
+      test: ["CMD-SHELL", "redis-cli ping | grep -qx PONG"]
       interval: 5s
       timeout: 3s
       retries: 5
@@ -20,8 +48,9 @@ services:
         required: false
     environment:
       REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
+      REDIS_PASSWORD: *redis-password
     ports:
-      - "8080:8080"
+      - "127.0.0.1:8080:8080"
     healthcheck:
       # Liveness only: a Redis outage shows up on /readyz, not here.
       test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/healthz"]
@@ -42,6 +71,7 @@ services:
         required: false
     environment:
       REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
+      REDIS_PASSWORD: *redis-password
     depends_on:
       redis:
         condition: service_healthy

@@ -16,7 +16,7 @@ func main() {
 	slog.SetDefault(slog.New(slog.NewJSONHandler(os.Stdout, nil)))
 
 	redis.SetLogger(redisLogger{})
-	client, err := newRedisClient(os.Getenv("REDIS_URL"))
+	client, err := redisClientFromEnv()
 	if err != nil {
 		slog.Error("startup failed", "error", err.Error())
 		os.Exit(1)

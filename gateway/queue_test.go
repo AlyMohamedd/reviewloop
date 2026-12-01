@@ -97,7 +97,7 @@ func TestWebhookEnqueueOutcomes(t *testing.T) {
 // redisHandler returns a handler backed by the Redis at url.
 func redisHandler(t *testing.T, url string) http.Handler {
 	t.Helper()
-	client, err := newRedisClient(url)
+	client, err := newRedisClient(url, "")
 	if err != nil {
 		t.Fatalf("new redis client: %v", err)
 	}

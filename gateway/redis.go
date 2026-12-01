@@ -5,16 +5,27 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"os"
 	"time"
 
 	"github.com/redis/go-redis/v9"
 )
 
-func newRedisClient(url string) (*redis.Client, error) {
+// redisClientFromEnv builds the client from REDIS_URL and REDIS_PASSWORD.
+func redisClientFromEnv() (*redis.Client, error) {
+	return newRedisClient(os.Getenv("REDIS_URL"), os.Getenv("REDIS_PASSWORD"))
+}
+
+// newRedisClient connects to url. password is used as it is, without any URL
+// decoding, and only if the URL holds none.
+func newRedisClient(url, password string) (*redis.Client, error) {
 	opts, err := redis.ParseURL(url)
 	if err != nil {
 		// The parse error can echo the URL, including its password.
 		return nil, errors.New("REDIS_URL is missing or not a valid Redis URL")
+	}
+	if opts.Password == "" {
+		opts.Password = password
 	}
 	// Apply request deadlines to reads and writes, not only to dialing.
 	opts.ContextTimeoutEnabled = true

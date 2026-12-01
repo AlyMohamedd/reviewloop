@@ -4,6 +4,8 @@ Python service that consumes review jobs from Redis Streams, fetches the pull-re
 
 Built in tickets M1-06 to M1-09. See docs/02-spec.md and docs/04-plan-m1.md. The parts are the consumer loop (read, acknowledge, reclaim, dead-letter), the diff fetcher (`diff_fetcher.py`, capped at 200 KB by whole files), the reviewer (`reviewer.py`) and the comment poster (`comment_poster.py`). `handler.py` ties them together.
 
+The worker connects to `REDIS_URL`, with `REDIS_PASSWORD` when the URL holds no password (empty for a Redis without one).
+
 With `ANTHROPIC_API_KEY` empty (the default) a stub reviewer returns a fixed result. With a key, the diff is sent to Claude.
 
 Only `REVIEW_DRY_RUN=false` posts the review as a comment on the pull request, which needs a `GITHUB_TOKEN`. Any other value, or none, is a dry run: the comment is only logged, in the `body` field of the line `dry run: review comment not posted`. A live run without `ANTHROPIC_API_KEY` posts a comment marked as a stub review.
