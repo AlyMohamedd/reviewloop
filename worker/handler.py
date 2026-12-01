@@ -1,17 +1,24 @@
 """What the worker does with a job.
 
-This is the seam for the review pipeline: get the diff (here), review it (M1-08)
-and post or log the comment (M1-09). Returning acknowledges the job; raising
-leaves it pending, to be retried and finally dead-lettered. The consumer already
-adds delivery_id to every log line made while the handler runs. A handler should
+This is the seam for the review pipeline: get the diff, review it (both here) and
+post or log the comment (M1-09). Returning acknowledges the job; raising leaves
+it pending, to be retried and finally dead-lettered. The consumer already adds
+delivery_id to every log line made while the handler runs. A handler should
 finish well within the 60 second reclaim idle time.
 """
 
 import logging
 import os
+import time
 
 from diff_fetcher import API_URL, Diff, fetch_diff
+from reviewer import ReviewMetadata
 from sample_diff import SAMPLE_DIFF
+
+# Seconds from the start of a job by which the review, including the diff fetch
+# and any repair call, must be done. What is left of the 60 second reclaim idle
+# time is for posting the comment and acknowledging.
+JOB_DEADLINE = 45
 
 log = logging.getLogger("worker")
 
@@ -35,13 +42,24 @@ def get_diff(job, *, base_url=API_URL):
     return fetch_diff(job.repo, job.pr_number, token, base_url=base_url)
 
 
-def handle_job(job, *, base_url=API_URL):
+def handle_job(job, *, reviewer, base_url=API_URL):
+    deadline = time.monotonic() + JOB_DEADLINE
     diff = get_diff(job, base_url=base_url)
     # Sizes only: the diff is the repository's source code.
     log.info(
-        "diff ready; the reviewer is not implemented yet",
+        "diff ready",
         extra={"repo": job.repo, "pr_number": job.pr_number, "head_sha": job.head_sha,
                "action": job.action, "diff_bytes": len(diff.text.encode()), "files": diff.files,
                "omitted_files": diff.omitted_files, "truncated": diff.truncated,
                "sample": diff.sample},
+    )
+    review = reviewer.review(diff.text, ReviewMetadata(
+        repo=job.repo, pr_number=job.pr_number, head_sha=job.head_sha,
+        truncated=diff.truncated, sample=diff.sample, deadline=deadline))
+    # The review may quote the diff, so only its shape is logged here.
+    log.info(
+        "review ready; posting is not implemented yet",
+        extra={"repo": job.repo, "pr_number": job.pr_number, "reviewer": review.reviewer,
+               "findings": len(review.findings), "truncated": review.truncated,
+               "sample": review.sample},
     )
