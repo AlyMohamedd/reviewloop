@@ -66,3 +66,77 @@ GitHub Actions workflow that runs gateway tests and worker tests on every push a
 ### M1-12 README run guide
 Add clone, configure, run, test and demo steps, plus a short architecture note.
 - Done when: a fresh clone can follow the README to a passing smoke test.
+
+# Hardening tickets (after Milestone 1)
+
+Work done before trying ReviewLoop on a real repository, in this order. None of these tickets changes what a review says, and `REVIEW_DRY_RUN` stays `true` by default. Every ticket is also done only when the gateway and worker tests and `scripts/smoke.sh` pass, the pull request is merged, docs/PROGRESS.md has an entry and the README's known limitations match the result.
+
+| ID | Ticket | Depends on |
+|---|---|---|
+| H-01 | Network exposure: loopback-only ports and a Redis password | M1-12 |
+| H-02 | Durability: Redis append-only persistence on a named volume | H-01 |
+| H-03 | Flaky worker process test | M1-12 |
+| H-04 | Gateway: bound the memory used by in-flight request bodies | M1-12 |
+| H-05 | Worker: no duplicate review comments | M1-12 |
+
+## H-01 Network exposure
+Publish the gateway and Redis ports only on the loopback address, and require a Redis password set through `REDIS_PASSWORD`.
+
+Acceptance criteria:
+1. docker-compose.yml publishes ports 8080 and 6379 on 127.0.0.1 only.
+2. `.env.example` and the configuration table in docs/02-spec.md list `REDIS_PASSWORD`. Compose Redis refuses commands without the password.
+3. The gateway and worker connect with the password. It never appears in logs, error text or script output.
+4. The Redis health check, `scripts/smoke.sh` and the other scripts work with the password.
+5. What happens when `REDIS_PASSWORD` is empty or missing, which characters it may contain, and what someone with an older `.env` must do are defined and documented.
+
+- Done when: on a fresh clone, the documented quick start passes the smoke test, an unauthenticated Redis command is refused, and the published ports are bound to 127.0.0.1.
+
+## H-02 Durability
+Turn on Redis append-only persistence and keep the data in a named volume.
+
+Acceptance criteria:
+1. Compose Redis runs with append-only persistence on a named volume.
+2. A job queued while the worker is stopped survives `docker compose down` followed by `up`, and is then processed.
+3. Dedupe keys and the dead-letter stream survive the same cycle.
+4. An automated test or smoke step proves criterion 2.
+5. The README says what is kept, what can still be lost and how to wipe the data on purpose.
+
+- Done when: the automated check for criterion 2 passes on a fresh clone.
+
+## H-03 Flaky test
+Fix `test_main_logs_json_and_processes_a_job`, which can fail because starting the worker may take close to its fixed 15 second wait.
+
+Acceptance criteria:
+1. The cause is confirmed with measurements.
+2. The test waits for the worker to be ready, or uses a clearly more generous timeout; a worker that exits or never becomes ready still fails the test and shows its output. Other process tests with the same weakness are fixed too.
+3. The full worker test suite passes 3 times in a row.
+4. The worker's runtime behaviour does not change.
+
+- Done when: three consecutive full runs pass, with their results recorded in docs/PROGRESS.md.
+
+## H-04 Gateway limits
+Cap concurrent request-body reads, or total in-flight body memory, so that many large unsigned uploads cannot exhaust memory.
+
+Acceptance criteria:
+1. The memory held by request bodies has a fixed upper bound, however many requests arrive at once.
+2. The 25 MiB limit per body is unchanged.
+3. A request that cannot be admitted gets a documented error status, and nothing is enqueued and no dedupe key is written.
+4. Capacity is released after every request, including failed, cancelled and too slow ones.
+5. `/healthz` and `/readyz` still answer while the limit is reached.
+6. Automated tests cover the bound, rejection and release.
+
+- Done when: the tests pass, and many concurrent large unsigned uploads against the compose gateway leave it running within the bound, after which a signed webhook is accepted.
+
+## H-05 Duplicate comments
+Before posting, check whether the bot (the account that owns `GITHUB_TOKEN`) already commented on this pull request for this head commit, for example with a hidden marker in the comment body. Skip or update instead of posting again.
+
+Acceptance criteria:
+1. Every posted comment carries a hidden marker identifying the pull request's head commit.
+2. In live mode the worker looks through all existing comments (all pages) before posting, and skips or updates when its own comment for that commit exists.
+3. A marker in someone else's comment, or inside review text, does not suppress the review.
+4. A test covers the lost reply: the POST is accepted, the reply never arrives, and the retry leaves exactly one comment.
+5. If the lookup fails, nothing is posted and the job is retried.
+6. Dry run still sends no request to the comments endpoint.
+7. The cases that can still produce a duplicate are documented.
+
+- Done when: these tests pass against a mocked GitHub API.
