@@ -25,7 +25,7 @@ func main() {
 
 	server := &http.Server{
 		Addr:              listenAddr,
-		Handler:           newHandler(redisPinger{client}),
+		Handler:           newHandler(redisPinger{client}, webhookSecret()),
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       10 * time.Second,
 		WriteTimeout:      10 * time.Second,

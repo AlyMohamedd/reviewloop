@@ -28,14 +28,14 @@ func TestRoutes(t *testing.T) {
 		{"healthz ignores redis", "GET", "/healthz", down, http.StatusOK, `{"status":"ok"}`},
 		{"readyz redis up", "GET", "/readyz", nil, http.StatusOK, `{"status":"ready"}`},
 		{"readyz redis down", "GET", "/readyz", down, http.StatusServiceUnavailable, `{"status":"unavailable"}`},
-		{"webhook not implemented", "POST", "/webhooks/github", nil, http.StatusNotImplemented, `{"status":"not_implemented"}`},
+		{"webhook unsigned", "POST", "/webhooks/github", nil, http.StatusUnauthorized, `{"status":"unauthorized"}`},
 		{"webhook wrong method", "GET", "/webhooks/github", nil, http.StatusMethodNotAllowed, ""},
 		{"unknown path", "GET", "/nope", nil, http.StatusNotFound, ""},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			handler := newHandler(fakePinger{tt.redisErr})
+			handler := newHandler(fakePinger{tt.redisErr}, []byte(testSecret))
 			rec := httptest.NewRecorder()
 			handler.ServeHTTP(rec, httptest.NewRequest(tt.method, tt.path, strings.NewReader("{}")))
 
