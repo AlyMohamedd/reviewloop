@@ -171,3 +171,14 @@ Running log of what each Milestone 1 ticket did, decisions made, and anything le
 - Also run: `bash scripts/test-scaffold.sh` from a clean clone with no `.env` (passed), `go test -count=1 ./...` (passed) and worker `pytest` (480 passed, 1 skipped).
 - Not verified: a native Linux Docker engine, and anything against the real GitHub or Anthropic API.
 - For M1-11: `test-smoke.sh` needs Docker and free ports 8080 and 6379; CI for it is not part of that ticket's description.
+
+## M1-11: CI, build and test on every push
+
+- Added `.github/workflows/ci.yml`, run on every push and pull request, with two jobs on `ubuntu-latest`: `gateway` (`go build`, `go vet`, `go test -count=1 ./...`; testcontainers-go uses the runner's Docker) and `worker` (Python 3.12, `pip install -r requirements.txt`, `pytest`, with a `redis:7-alpine` service container passed as `TEST_REDIS_URL`). Added the status badge (for `main`) to `README.md`.
+- Decision: the Go version comes from `gateway/go.mod` (`go 1.26.0`, see M1-02), not the "Go 1.23" in docs/04-plan-m1.md. CI therefore uses 1.26.0, while the Docker build image `golang:1.26-alpine` follows the latest 1.26 patch.
+- Decision: "build" is `go build` plus the tests. CI does not build the Docker images or run `scripts/smoke.sh`, `test-smoke.sh` or `test-scaffold.sh`; the ticket asks for the gateway and worker tests only.
+- Decision: `permissions: contents: read`, checkout does not keep the token (`persist-credentials: false`), 10 minute job timeouts, and dependency caching through `setup-go` and `setup-python`. `actions/checkout`, `setup-go` and `setup-python` are pinned to the major tag `v7` (each checked with `gh api` to exist and be the latest major), not to commit SHAs.
+- Decision: no branch filter, so a branch with an open pull request is tested twice (push and pull_request).
+- Marked `scripts/test-scaffold.sh` executable in git, like the other two shell scripts. `.gitattributes` already keeps `*.sh` LF.
+- Verified locally: on Windows, `go build`, `go vet` and `go test -count=1 ./...` pass on Go 1.27.4, and `GOOS=linux go vet` passes. In Linux containers on Docker Desktop: the cross-compiled gateway test binary (Go 1.27.4) passes with testcontainers over the mounted Docker socket, and worker `pytest` gives 481 passed against a `redis:7-alpine` container.
+- **CI result: pending.** The workflow had not been verified on GitHub when this entry was written, locally it was not linted, and Go 1.26.0 itself was not run. "Done when" (green on `main`) can only be checked after the merge.
