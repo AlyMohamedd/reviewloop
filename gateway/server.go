@@ -3,6 +3,8 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"io"
 	"log/slog"
 	"net/http"
 	"time"
@@ -11,11 +13,15 @@ import (
 // readyTimeout bounds the Redis PING behind /readyz.
 const readyTimeout = time.Second
 
+// maxBodyBytes bounds the webhook body, which is read before the sender is
+// authenticated. GitHub caps payloads at 25 MB.
+const maxBodyBytes = 25 << 20
+
 type pinger interface {
 	Ping(ctx context.Context) error
 }
 
-func newHandler(redis pinger) http.Handler {
+func newHandler(redis pinger, secret []byte) http.Handler {
 	mux := http.NewServeMux()
 
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
@@ -33,13 +39,39 @@ func newHandler(redis pinger) http.Handler {
 		writeStatus(w, http.StatusOK, "ready")
 	})
 
-	// Verification, filtering and enqueueing arrive in M1-03 to M1-05.
-	mux.HandleFunc("POST /webhooks/github", func(w http.ResponseWriter, r *http.Request) {
-		slog.Info("webhook not implemented", "delivery_id", r.Header.Get("X-GitHub-Delivery"))
-		writeStatus(w, http.StatusNotImplemented, "not_implemented")
-	})
+	mux.HandleFunc("POST /webhooks/github", webhookHandler(secret))
 
 	return mux
+}
+
+func webhookHandler(secret []byte) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		logger := slog.With("delivery_id", r.Header.Get("X-GitHub-Delivery"))
+
+		// The signature covers the raw bytes, so nothing may parse the body
+		// before it is verified.
+		body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxBodyBytes))
+		if err != nil {
+			var tooLarge *http.MaxBytesError
+			if errors.As(err, &tooLarge) {
+				logger.Warn("webhook rejected", "reason", "body too large")
+				writeStatus(w, http.StatusRequestEntityTooLarge, "payload_too_large")
+				return
+			}
+			logger.Warn("webhook rejected", "reason", "body read failed", "error", err.Error())
+			writeStatus(w, http.StatusBadRequest, "bad_request")
+			return
+		}
+		if !verifySignature(secret, body, r.Header.Get("X-Hub-Signature-256")) {
+			logger.Warn("webhook rejected", "reason", "missing or invalid signature")
+			writeStatus(w, http.StatusUnauthorized, "unauthorized")
+			return
+		}
+
+		// Filtering and enqueueing arrive in M1-04 and M1-05.
+		logger.Info("webhook not implemented")
+		writeStatus(w, http.StatusNotImplemented, "not_implemented")
+	}
 }
 
 func writeStatus(w http.ResponseWriter, code int, status string) {

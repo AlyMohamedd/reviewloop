@@ -23,3 +23,16 @@ Running log of what each Milestone 1 ticket did, decisions made, and anything le
 - Verified: `go vet ./...` and `go test -count=1 ./...` pass on local Go 1.27.4; `bash scripts/test-scaffold.sh` passes with the gateway `healthy`.
 - Verified "done when" on the compose stack from a clean clone with no `.env`: `/healthz` 200; `/readyz` 200 with Redis running, 503 after `docker compose stop redis` (about 1.0 s), 200 after starting it again; webhook 501; container runs as UID 10001.
 - Left: AC 5 (webhook returns 503 with Redis stopped) is not met yet, because this ticket specifies a 501 stub. M1-05 completes it.
+
+## M1-03: Gateway HMAC signature verification
+
+- Added `gateway/signature.go`: `verifySignature` (HMAC-SHA256 of the raw body, `sha256=` prefix, compared with `hmac.Equal`) and `webhookSecret`, which reads `WEBHOOK_SECRET` and logs a warning at startup if it is empty.
+- `POST /webhooks/github` now reads the raw body with a size limit and verifies it before anything else. A missing, malformed or wrong signature returns 401 `{"status":"unauthorized"}`. Correctly signed requests still return 501 until M1-04 and M1-05. Log lines carry `delivery_id` and never the secret or signature.
+- Decision: an empty `WEBHOOK_SECRET` rejects every webhook with 401, including one signed with an empty key. The gateway still starts and stays healthy, so compose works with no `.env`.
+- Decision: the body limit is 25 MiB (26,214,400 bytes), following GitHub's 25 MB payload cap. A larger body returns 413, even if unsigned, because it cannot be verified without reading all of it. A body that fails to read returns 400. The spec names neither status.
+- Decision: the limit is per request. Concurrent requests are not capped, so many large unauthenticated uploads at once could still use a lot of memory; this is outside the ticket.
+- Tests: table-driven unit tests for `verifySignature` (including GitHub's documented example value) and for the handler: valid, wrong, missing, malformed, altered body, empty secret, body limit, read error, startup warning, and no secret or signature in logs.
+- Verified: `go vet ./...`, `go test -count=1 ./...` and `go test -count=1 -race ./...` pass on local Go 1.27.4; `bash scripts/test-scaffold.sh` passes.
+- Verified on the compose stack from a clean clone of the branch: with no `.env`, all services start, the startup warning is logged and webhooks get 401. With a throwaway `.env`, a valid signature got 501; wrong, missing, malformed and altered-body cases got 401; a body one byte over the limit got 413.
+- Not verified: a real delivery from GitHub, and a near-limit upload over a slow network against the existing 10 second read timeout.
+- Left: AC 2 is covered for the status code; "creates no entry" holds because nothing enqueues yet, and M1-05 should test it against Redis.
