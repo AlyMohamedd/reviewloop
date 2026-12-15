@@ -10,7 +10,7 @@ from functools import partial
 from consumer import Consumer, Stop, connect
 from handler import handle_job
 from logs import setup_logging
-from reviewer import make_reviewer
+from reviewer import ReviewerConfigError, make_reviewer
 
 log = logging.getLogger("worker")
 
@@ -24,6 +24,15 @@ def install_signal_handlers(stop):
 def main():
     setup_logging()
     try:
+        reviewer = make_reviewer()
+    except ReviewerConfigError as exc:
+        # Checked first, and the message holds no key. With Compose's restart
+        # policy the container is restarted, with a growing delay, and logs
+        # this again: read it with "docker compose logs worker".
+        log.error("the reviewer is not configured correctly, so the worker cannot start: %s",
+                  exc)
+        return 1
+    try:
         client = connect(os.environ.get("REDIS_URL", ""),
                          os.environ.get("REDIS_PASSWORD", ""))
     except ValueError:
@@ -35,7 +44,7 @@ def main():
     install_signal_handlers(stop)
     name = f"{socket.gethostname()}-{os.getpid()}"
     log.info("worker started", extra={"consumer": name})
-    handler = partial(handle_job, reviewer=make_reviewer())
+    handler = partial(handle_job, reviewer=reviewer)
     Consumer(client, handler, name).run(stop)
     client.close()
     log.info("worker stopped")

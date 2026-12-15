@@ -6,7 +6,7 @@ Built in tickets M1-06 to M1-09. See docs/02-spec.md and docs/04-plan-m1.md. The
 
 The worker connects to `REDIS_URL`, with `REDIS_PASSWORD` when the URL holds no password (empty for a Redis without one).
 
-With `ANTHROPIC_API_KEY` empty (the default) a stub reviewer returns a fixed result. With a key, the diff is sent to Claude.
+`REVIEW_PROVIDER` picks the reviewer (`stub`, `claude` or `gemini`). Unset, it is the stub when `ANTHROPIC_API_KEY` is empty (the default) and Claude when it is set. `REVIEW_PROVIDER=gemini` with `GEMINI_API_KEY` (and optionally `GEMINI_MODEL`) sends the diff to Google's Gemini API instead, in `gemini_reviewer.py`; it shares the schema, prompt and parsing in `reviewer.py`. A bad setting (an unknown provider, or `claude` or `gemini` without its key or with a malformed key or model) makes `main.py` log an error and exit with status 1 before it connects to Redis; the message never contains a key. **The free Gemini tier may use prompts to improve Google's products, so use it only on public or throwaway repositories** (the root README has the details). A Gemini 429, 5xx or network error fails the job at once with `Retry-After` logged, and nothing sleeps or retries inside the job.
 
 Only `REVIEW_DRY_RUN=false` posts the review as a comment on the pull request, which needs a `GITHUB_TOKEN`. Any other value, or none, is a dry run: the comment is only logged, in the `body` field of the line `dry run: review comment not posted`. A live run without `ANTHROPIC_API_KEY` posts a comment marked as a stub review.
 

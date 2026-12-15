@@ -12,22 +12,24 @@ from urllib.parse import unquote, urlsplit
 
 REDACTED = "[REDACTED]"
 MAX_ERROR_LENGTH = 1000
-SECRET_VARIABLES = ("GITHUB_TOKEN", "ANTHROPIC_API_KEY", "WEBHOOK_SECRET",
-                    "REDIS_PASSWORD")
+SECRET_VARIABLES = ("GITHUB_TOKEN", "ANTHROPIC_API_KEY", "GEMINI_API_KEY",
+                    "WEBHOOK_SECRET", "REDIS_PASSWORD")
 
 _PATTERNS = [
     (re.compile(r"gh[pousr]_[A-Za-z0-9]{10,}"), REDACTED),
     (re.compile(r"github_pat_[A-Za-z0-9_]{20,}"), REDACTED),
     (re.compile(r"sk-ant-[A-Za-z0-9_\-]+"), REDACTED),
+    # Google API keys, such as a Gemini key.
+    (re.compile(r"AIza[A-Za-z0-9_\-]{20,}"), REDACTED),
     # Header values, as text or inside a printed dict.
     (re.compile(
-        r"""((?:authorization|x-api-key)['"]?\s*[:=]\s*(?:b(?=['"]))?['"]?)"""
+        r"""((?:authorization|x-api-key|x-goog-api-key)['"]?\s*[:=]\s*(?:b(?=['"]))?['"]?)"""
         r"""(?:(?:bearer|token|basic)\s+)?[^\s'",}]+""", re.IGNORECASE), r"\1" + REDACTED),
     (re.compile(r"\b(bearer\s+)[A-Za-z0-9._~+/=\-]+", re.IGNORECASE), r"\1" + REDACTED),
     # Credentials in URLs.
     (re.compile(r"""\b([a-z][a-z0-9+.\-]{0,20}://)[^\s/'"]*@""", re.IGNORECASE),
      r"\1" + REDACTED + "@"),
-    (re.compile(r"""([?&](?:password|token)=)[^&\s'"]+""", re.IGNORECASE), r"\1" + REDACTED),
+    (re.compile(r"""([?&](?:password|token|key)=)[^&\s'"]+""", re.IGNORECASE), r"\1" + REDACTED),
 ]
 
 

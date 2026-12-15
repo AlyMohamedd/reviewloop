@@ -161,3 +161,40 @@ def test_a_worker_that_never_becomes_ready_fails_with_its_output(spawn):
     assert "timed out after 1.5s" in str(failed.value)
     assert "still running" in str(failed.value)
     assert "still importing" in str(failed.value)
+
+
+SECRET_KEY = "AIzaSyTest-not-a-real-key_0123456789abcd"
+
+
+@pytest.mark.parametrize("env, words", [
+    ({"REVIEW_PROVIDER": "gemini"}, "GEMINI_API_KEY is empty or not set"),
+    ({"REVIEW_PROVIDER": "claude", "GEMINI_API_KEY": SECRET_KEY}, "ANTHROPIC_API_KEY"),
+    ({"REVIEW_PROVIDER": "gemni", "GEMINI_API_KEY": SECRET_KEY}, "not a known provider"),
+    ({"REVIEW_PROVIDER": "gemini", "GEMINI_API_KEY": SECRET_KEY, "GEMINI_MODEL": "a b"},
+     "GEMINI_MODEL"),
+    ({"REVIEW_PROVIDER": "gemini", "GEMINI_API_KEY": "has a space " + SECRET_KEY},
+     "GEMINI_API_KEY has characters"),
+])
+def test_main_stops_with_a_clear_message_on_a_bad_reviewer_setting(
+        client, redis_url, spawn, env, words):
+    process = spawn([WORKER / "main.py"], env={"REDIS_URL": redis_url, **env})
+
+    assert wait_for_exit(process) == 1
+    output = process.log.read_text("utf-8")
+    assert words in output
+    assert SECRET_KEY not in output and "has a space" not in output
+    assert "worker started" not in output  # nothing was consumed
+    assert log_lines(process)[-1]["level"] == "ERROR"
+
+
+def test_main_starts_with_gemini_and_never_logs_the_key(client, redis_url, spawn):
+    process = spawn([WORKER / "main.py"], env={
+        "REDIS_URL": redis_url, "REVIEW_PROVIDER": "gemini", "GEMINI_API_KEY": SECRET_KEY,
+        "GEMINI_MODEL": "gemini-3.6-flash"})
+
+    wait_until_ready(process)
+
+    output = process.log.read_text("utf-8")
+    [chosen] = [line for line in log_lines(process) if line["msg"] == "using the Gemini reviewer"]
+    assert chosen["model"] == "gemini-3.6-flash" and chosen["provider"] == "gemini"
+    assert SECRET_KEY not in output
