@@ -6,7 +6,7 @@ An AI pull-request review service. It receives GitHub pull-request webhooks, que
 
 **Status:** Milestone 1 complete. The whole path runs locally in Docker Compose with a stub reviewer, a built-in sample diff and dry-run mode. The live paths (real GitHub webhooks, the GitHub API and the Claude API) are **only tested against mocks and have never been run against the real services**. The next step is writing the Milestone 2 spec, which does not exist yet.
 
-Contents: [Quick start](#quick-start) · [Redis password](#redis-password) · [Data and durability](#data-and-durability) · [Demo](#demo) · [Tests](#tests) · [Architecture](#architecture) · [Design decisions](#design-decisions) · [Real GitHub](#connecting-a-real-github-repository-untested) · [Dead letters](#dead-letters) · [Known limitations](#known-limitations)
+Contents: [Quick start](#quick-start) · [Redis password](#redis-password) · [Data and durability](#data-and-durability) · [Demo](#demo) · [Tests](#tests) · [Architecture](#architecture) · [Design decisions](#design-decisions) · [Providers](#reviewer-providers) · [Real GitHub](#connecting-a-real-github-repository-untested) · [Dead letters](#dead-letters) · [Known limitations](#known-limitations)
 
 ## Quick start
 
@@ -43,6 +43,9 @@ The copied `.env` works as it is for local use:
 | `REDIS_PASSWORD` | `change-me-redis` | Required. See [Redis password](#redis-password) |
 | `GITHUB_TOKEN` | empty | Needed to read real pull requests and to post comments |
 | `ANTHROPIC_API_KEY` | empty | Empty means the stub reviewer: no model is called |
+| `REVIEW_PROVIDER` | empty | `stub`, `claude` or `gemini`. Empty: Claude if `ANTHROPIC_API_KEY` is set, otherwise the stub. See [Reviewer providers](#reviewer-providers) |
+| `GEMINI_API_KEY` | empty | Used only with `REVIEW_PROVIDER=gemini`. **Free tier: read the [privacy warning](#reviewer-providers)** |
+| `GEMINI_MODEL` | empty | Overrides the default Gemini model (`gemini-3.8-flash`) |
 | `REVIEW_DRY_RUN` | `true` | Only `false` posts comments |
 
 With the defaults, the worker does not call GitHub or Claude. It reviews a made-up diff ([worker/sample_diff.py](worker/sample_diff.py)) with a stub that returns a fixed result, and logs the comment it would have posted. After editing `.env`, run `docker compose up -d` again.
@@ -175,7 +178,7 @@ The fixture is hand-built to look like a GitHub delivery. It was not recorded fr
 
 ## Tests
 
-No test calls the real GitHub or Anthropic API. Both suites need Docker running, because they test against a real Redis.
+No test calls the real GitHub, Anthropic or Google API. Both suites need Docker running, because they test against a real Redis.
 
 ### Gateway (Go)
 
@@ -264,18 +267,37 @@ Everything runs locally with Docker Compose in Milestone 1. Both services write 
 
 **Why acknowledge only after processing succeeds.** The worker sends `XACK` only after the diff was fetched, the review passed the schema and the comment was posted (or, in dry run, logged), or, in a live run, an earlier comment for the same head commit was found. A failure or a crash leaves the job pending, and it is claimed again once it has been idle for over 60 seconds. After 3 attempts it is copied to `reviews:dead` with the error and then acknowledged, which is the one case where a job that did not succeed is acknowledged. This is at-least-once processing: a job is not dropped because a worker died, but it can run twice, so [a comment can be posted twice](#known-limitations).
 
-**Why dry run is the default.** Posting a comment is visible to other people and hard to take back, so it has to be switched on deliberately. Only `REVIEW_DRY_RUN=false` (any case) posts; unset, empty or a typo is a dry run. Without a token, a dry run also needs no network access to GitHub. Dry run only stops posting: **with `ANTHROPIC_API_KEY` set, diffs are still sent to Claude and billed.**
+**Why dry run is the default.** Posting a comment is visible to other people and hard to take back, so it has to be switched on deliberately. Only `REVIEW_DRY_RUN=false` (any case) posts; unset, empty or a typo is a dry run. Without a token, a dry run also needs no network access to GitHub. Dry run only stops posting: **with `ANTHROPIC_API_KEY` set, diffs are still sent to Claude and billed, and with `REVIEW_PROVIDER=gemini` and `GEMINI_API_KEY` set they are still sent to Google (on the free tier, which may use them to improve its products).**
+
+## Reviewer providers
+
+`REVIEW_PROVIDER` picks the reviewer. Every reviewer returns the same review and goes through the same schema check, repair retry, 45 second job deadline and comment format.
+
+| `REVIEW_PROVIDER` | Reviewer | Needs |
+|---|---|---|
+| empty or unset | Claude if `ANTHROPIC_API_KEY` is set, otherwise the stub (as before) | |
+| `stub` | Fixed result, no model, even if a key is set | |
+| `claude` | Claude (Anthropic Messages API) | `ANTHROPIC_API_KEY` |
+| `gemini` | Google Gemini (`generateContent`) | `GEMINI_API_KEY`, optionally `GEMINI_MODEL` |
+
+A `GEMINI_API_KEY` alone does nothing: the worker warns and ignores it unless `REVIEW_PROVIDER=gemini`, so a key left in `.env` cannot send diffs to Google by accident. An unknown provider, or `claude` or `gemini` without its key, stops the worker at startup with a message that never shows a key. Compose's `restart: unless-stopped` then restarts the worker again and again (Docker waits longer each time, up to about a minute), so the stack shows the worker as restarting and `docker compose logs worker` shows the message each time; fix `.env` and run `docker compose up -d`. `scripts/smoke.sh` stops with "the worker is not running".
+
+**Gemini.** `GEMINI_API_KEY` comes from the environment and is sent in the `x-goog-api-key` header, never in a URL; it is not logged, and the worker's log redaction covers it. The request goes only to `https://generativelanguage.googleapis.com/v1beta/models/<model>:generateContent`, and redirects are not followed. `GEMINI_MODEL` takes a model ID such as `gemini-3.6-flash`; the default is the stable Flash model that Google's models page listed when this was written, and model names change often, so check [Google's list](https://ai.google.dev/gemini-api/docs/models) if a model is "not found". Thinking is set to `low` on `gemini-3*` models. Google's documentation now calls `generateContent` a legacy API and recommends its newer Interactions API; this worker still uses `generateContent`, which the documentation still describes.
+
+An HTTP 429 (rate limit or quota), a 5xx or a network error fails the job at once, with the `Retry-After` value in the log line `gemini request failed`. The worker makes one request per attempt (two if the first reply was invalid), never sleeps or loops inside a job, and the queue's usual retry delay applies, so a free-tier limit that lasts longer than the 3 attempts (about two minutes) dead-letters the job. A blocked prompt, a reply stopped for safety or recitation, or a missing answer also fails the job; a reply cut off at the length limit or with no text gets the one repair request.
+
+**Free Gemini tier and privacy.** On Google's free tier ("unpaid services"), Google may use submitted prompts and responses to improve its products and machine learning, and human reviewers may read them (Google's Gemini API terms, effective 2026-03-23, and the pricing page's "used to improve our products" row: yes for free, no for paid). The diff is your source code, so **use a Gemini key only on public or throwaway repositories.** Dry run does not help: with `GEMINI_API_KEY` set and `REVIEW_PROVIDER=gemini`, every diff is still sent to Google, and with a `GITHUB_TOKEN` that is the real pull request's diff.
 
 ## Connecting a real GitHub repository (untested)
 
-> **Never tested.** None of this has been run against real GitHub or the real Anthropic API. The code is tested only against mocks, and these steps follow GitHub's documentation. Try it on a test repository.
+> **Never tested.** None of this has been run against real GitHub, the real Anthropic API or the real Gemini API. The code is tested only against mocks, and these steps follow GitHub's documentation. Try it on a test repository.
 
 Milestone 1 uses a repository webhook and a personal access token, not a GitHub App.
 
 1. **Secret.** Generate one (`openssl rand -hex 32`) and set it as `WEBHOOK_SECRET` in `.env`. Never keep `change-me` on a reachable gateway. Replace the example `REDIS_PASSWORD` as well.
 2. **Public URL.** GitHub cannot reach your machine's loopback address. Run a tunnel **on the same machine** in front of it, for example `ngrok http 127.0.0.1:8080` or `cloudflared tunnel --url http://127.0.0.1:8080` (neither was tried). A tunnel running in another container or machine cannot connect. This exposes the gateway to the internet: read [Known limitations](#known-limitations), run it only while testing, and never expose port 6379.
 3. **Token.** Create a fine-grained personal access token limited to the test repository, with **Pull requests: Read and write** and **Contents: Read-only**. Set it as `GITHUB_TOKEN`. Pull requests: Read lets the worker list existing comments (to avoid a second comment for the same commit), and the token must be allowed to call `GET /user`, which a fine-grained personal access token can (no permission needed). The comments are attributed to the token's account, and that account's earlier comments are what the worker recognises. Without `GET /user` (a GitHub App token, for example) the duplicate check is off.
-4. **Claude (optional).** Set `ANTHROPIC_API_KEY`. One job can make up to 6 billed requests if it keeps failing. Without a key, a live run posts a comment marked as a stub review.
+4. **Claude or Gemini (optional).** Set `ANTHROPIC_API_KEY` for Claude (one job can make up to 6 billed requests if it keeps failing), or `REVIEW_PROVIDER=gemini` and `GEMINI_API_KEY` for Gemini (up to 6 requests too, 2 per attempt). **A free Gemini key may let Google use your prompts to improve its products and have people read them: use it only on public or throwaway repositories, and note that the dry run in step 6 already sends the diff to Google.** See [Reviewer providers](#reviewer-providers). Without a key, a live run posts a comment marked as a stub review.
 5. **Webhook.** In the repository, open Settings, Webhooks, Add webhook:
    - Payload URL: `https://<your-tunnel-host>/webhooks/github`
    - Content type: **`application/json`** (GitHub's other option, form encoding, is rejected with 400)
@@ -286,7 +308,7 @@ Milestone 1 uses a repository webhook and a personal access token, not a GitHub 
 
 Opening, reopening or pushing to a pull request, or marking a draft ready, queues a review. Drafts are ignored. GitHub's initial `ping` is answered `ignored` whatever its content type, so a successful ping does not show that the content type is right. Check the webhook's "Recent Deliveries" for a pull request event answered 202.
 
-`scripts/smoke.sh` refuses to run while a token or key is set.
+`scripts/smoke.sh` refuses to run while a token or an Anthropic or Gemini key is set, or `REVIEW_PROVIDER` is `claude` or `gemini`.
 
 ## Dead letters
 
@@ -327,7 +349,8 @@ These are known and not fixed in Milestone 1. Details are in [docs/PROGRESS.md](
 - Compose publishes Redis (6379) and the gateway (8080) on 127.0.0.1 only. Any user or program on this machine can still connect to them; Redis then asks for the [password](#redis-password), which protects little while it is the example value. [Docker's documentation](https://docs.docker.com/engine/network/port-publishing/) warns that on Linux with Docker Engine older than 28.0, hosts on the same network segment can still reach ports published on localhost.
 - Redis connections are not encrypted, there is one password with full access (no per-service users), and whoever can use Docker on the machine can [read it](#redis-password).
 - The gateway accepts up to 25 MiB per request before it can check the signature, but the memory held by request bodies is capped at 128 MiB in total and a request over the cap is refused with 503 ([Gateway limits](#design-decisions)). Still open: there is **no per-IP rate limit**, **no limit on the number of connections** (each costs a few KiB, and slow ones are cut off after 10 seconds), headers are not counted in the budget, a signed request can briefly take about twice its size, and the container's memory can stay above the budget for a while after a burst. A legitimate webhook refused while large uploads fill the budget is lost, as GitHub does not redeliver. It serves plain HTTP.
-- Diffs are untrusted input to Claude. The prompt and the comment formatting lower the risk of prompt injection but cannot remove it.
+- Diffs are untrusted input to the model (Claude or Gemini). The prompt and the comment formatting lower the risk of prompt injection but cannot remove it.
+- **The free Gemini tier may use your diffs to improve Google's products and show them to human reviewers.** Use `REVIEW_PROVIDER=gemini` only on public or throwaway repositories. Dry run still sends the diff to Google ([Reviewer providers](#reviewer-providers)).
 
 **Delivery and durability**
 
@@ -339,7 +362,7 @@ These are known and not fixed in Milestone 1. Details are in [docs/PROGRESS.md](
 
 **Reviews**
 
-- A job has 45 seconds to fetch the diff and get the review. **A large diff may need longer with Claude**, and then fails 3 times and is dead-lettered. Real latency has not been measured.
+- A job has 45 seconds to fetch the diff and get the review. **A large diff may need longer with Claude or Gemini**, and then fails 3 times and is dead-lettered. Real latency has not been measured.
 - Rate limits that outlast the 3 attempts (about two minutes) dead-letter the job. Each attempt reviews again, and a review that could not be posted is not kept.
 - Diffs are cut to 200 KB by leaving out whole files. GitHub may refuse very large diffs altogether, and the job is then dead-lettered.
 - The worker reviews the pull request's current diff, which may be newer than the commit that triggered the job.
@@ -348,7 +371,7 @@ These are known and not fixed in Milestone 1. Details are in [docs/PROGRESS.md](
 
 **Not verified**
 
-- Anything against real GitHub or the real Anthropic API, including review quality.
+- Anything against real GitHub, the real Anthropic API or the real Gemini API, including review quality. The Gemini reviewer was written from Google's documentation and tested only against a local mock server.
 - A native Linux Docker engine, latency under concurrent load, and Docker restarting a crashed worker.
 
 ## How this project is built

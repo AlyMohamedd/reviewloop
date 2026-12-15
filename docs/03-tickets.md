@@ -140,3 +140,25 @@ Acceptance criteria:
 7. The cases that can still produce a duplicate are documented.
 
 - Done when: these tests pass against a mocked GitHub API.
+
+# Provider tickets
+
+Work on which model reviews the diff. Like the hardening tickets, these do not change the comment format, and `REVIEW_DRY_RUN` stays `true` by default.
+
+| ID | Ticket | Depends on |
+|---|---|---|
+| G-01 | Worker: Gemini reviewer | H-05 |
+
+### G-01 Gemini reviewer
+Add a Gemini reviewer next to the stub and Claude reviewers so ReviewLoop can run on a free Google Gemini API key.
+Acceptance criteria:
+1. REVIEW_PROVIDER selects the reviewer: stub, claude or gemini. Unset keeps today's behaviour (Claude if ANTHROPIC_API_KEY is set, otherwise the stub). An unknown value, or an explicit provider whose key is missing, stops the worker at startup with a clear message that never shows a key.
+2. GeminiReviewer has the same interface as the others and the same output schema validation, one repair retry, and the 45 second job deadline (including the diff fetch); `truncated` comes from the fetcher.
+3. The endpoint and the default Flash model ID come from the current Google documentation at ai.google.dev (page and date recorded in PROGRESS.md); GEMINI_MODEL overrides it; GEMINI_API_KEY comes from the environment, is sent in a header, and is never logged or put in an error.
+4. HTTP 429 (and 5xx and network errors) fail the job with the Retry-After value logged. The worker never sleeps or loops inside the job, so a rate limit cannot cause a tight loop; the queue's existing retry delay applies. A test shows one request per attempt.
+5. Blocked, empty, safety-filtered and cut-off (max tokens) responses are handled and fail or repair as appropriate.
+6. Tests mock the API; none needs a key or the network.
+7. .env.example and the README document REVIEW_PROVIDER, GEMINI_API_KEY and GEMINI_MODEL, and warn clearly that the free Gemini tier may use prompts to improve Google products, so it should only be used on public or throwaway repositories (and that dry run still sends the diff to Google when a key is set). Scripts that refuse to run with an Anthropic key (smoke.sh, durability and other scripts) also refuse with a Gemini key or REVIEW_PROVIDER=gemini.
+8. REVIEW_DRY_RUN stays "true" by default; the Claude and stub behaviour, the prompt's treatment of the diff as untrusted data and the comment format do not change.
+
+- Done when: the worker tests pass with the Gemini API mocked, and `scripts/smoke.sh` passes on a fresh clone with the stub.

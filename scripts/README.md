@@ -22,8 +22,10 @@ The stack's configuration (`.env`) must have:
 | `REVIEW_DRY_RUN` | `true`, or unset |
 | `GITHUB_TOKEN` | empty |
 | `ANTHROPIC_API_KEY` | empty |
+| `GEMINI_API_KEY` | empty |
+| `REVIEW_PROVIDER` | unset, or `stub` |
 
-The fixture's repository is made up, so the script refuses to run against a worker that is in live mode or has a token or an API key. After changing `.env`, run `docker compose up -d`.
+The fixture's repository is made up, so the script refuses to run against a worker that is in live mode or has a token, an Anthropic or Gemini key, or `REVIEW_PROVIDER=claude` or `gemini`. After changing `.env`, run `docker compose up -d`.
 
 The webhook is signed with `WEBHOOK_SECRET` from your shell if it is set there, otherwise with the running gateway's value. The secret is not printed. It is briefly visible, hex encoded, in the local process list while openssl runs.
 

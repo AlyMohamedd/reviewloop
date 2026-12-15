@@ -1,6 +1,7 @@
 """Review a diff: the review schema, the stub reviewer and the Claude reviewer.
 
-Both reviewers offer review(diff_text, metadata) and return a Review.
+The Gemini reviewer is in gemini_reviewer.py and uses the schema, the prompt and the
+parsing here. All reviewers offer review(diff_text, metadata) and return a Review.
 
 The diff is untrusted text and so is everything Claude says about it. Neither is
 logged or put in an error message, and a reply counts only if it passes the
@@ -101,6 +102,10 @@ class ReviewError(RuntimeError):
     """No review could be produced. The job should be retried."""
 
 
+class ReviewerConfigError(ValueError):
+    """The reviewer settings are wrong. The message never contains a key."""
+
+
 class InvalidReview(ValueError):
     """A reply does not satisfy the review schema. The message quotes none of it."""
 
@@ -128,7 +133,7 @@ class Review:
     summary: str
     truncated: bool
     findings: tuple  # of Finding
-    reviewer: str  # "stub" or "claude"
+    reviewer: str  # "stub", "claude" or "gemini"
     sample: bool
 
     def to_dict(self):
@@ -165,6 +170,39 @@ def _fixed_review(summary, metadata, reviewer):
     return _build_review(data, metadata, reviewer)
 
 
+def _empty_diff_review(metadata, reviewer):
+    """The result for a diff with nothing to review, without calling a model."""
+    if metadata.truncated:
+        summary = ("Nothing was reviewed: the diff is too large, and no changed "
+                   "file fits within the size limit.")
+    else:
+        summary = "Nothing was reviewed: the diff has no changes."
+    return _fixed_review(summary, metadata, reviewer)
+
+
+def _review_from_text(text, metadata, reviewer):
+    """A Review from the text of a model's reply, which counts only if it is a
+    single JSON object (in at most one code fence) that passes the schema."""
+    text = text.strip()
+    fenced = _FENCE.fullmatch(text)
+    if fenced:
+        text = fenced.group(1)
+    try:
+        data = json.loads(text)
+    except (ValueError, RecursionError):
+        raise InvalidReview("the reply is not a single JSON object") from None
+    if isinstance(data, dict):
+        # Only the fetcher knows whether the diff was cut.
+        data["truncated"] = metadata.truncated
+    return _build_review(data, metadata, reviewer)
+
+
+def _repair_note(problem):
+    """The text added to a request after an invalid reply."""
+    return (f"Your previous reply to this request was rejected: {problem}. Reply again "
+            "with only the JSON object described in the instructions, within every limit.")
+
+
 class StubReviewer:
     """A fixed result, without calling any model."""
 
@@ -195,12 +233,7 @@ class ClaudeReviewer:
 
     def review(self, diff_text, metadata):
         if not diff_text.strip():
-            if metadata.truncated:
-                summary = ("Nothing was reviewed: the diff is too large, and no changed "
-                           "file fits within the size limit.")
-            else:
-                summary = "Nothing was reviewed: the diff has no changes."
-            return _fixed_review(summary, metadata, "claude")
+            return _empty_diff_review(metadata, "claude")
 
         deadline = metadata.deadline
         if deadline is None:
@@ -221,9 +254,7 @@ class ClaudeReviewer:
                 log.warning("claude reply is not a valid review", extra={
                     "call": attempt, "problem": problem, "stop_reason": message.stop_reason})
             # A new single-turn request: the bad reply is not sent back.
-            content = request + [_text(
-                f"Your previous reply to this request was rejected: {problem}. Reply again "
-                "with only the JSON object described in the instructions, within every limit.")]
+            content = request + [_text(_repair_note(problem))]
         raise ReviewError(f"Claude returned an invalid review twice: {problem}")
 
     def _call(self, content, seconds):
@@ -288,17 +319,7 @@ class ClaudeReviewer:
         text = "".join(block.text for block in message.content if block.type == "text").strip()
         if not text:
             raise InvalidReview("the reply had no text")
-        fenced = _FENCE.fullmatch(text)
-        if fenced:
-            text = fenced.group(1)
-        try:
-            data = json.loads(text)
-        except (ValueError, RecursionError):
-            raise InvalidReview("the reply is not a single JSON object") from None
-        if isinstance(data, dict):
-            # Only the fetcher knows whether the diff was cut.
-            data["truncated"] = metadata.truncated
-        return _build_review(data, metadata, "claude")
+        return _review_from_text(text, metadata, "claude")
 
 
 def _text(text):
@@ -335,12 +356,49 @@ def _describe_failure(error):
     return f"Claude request failed: {type(error).__name__}"
 
 
+PROVIDERS = ("stub", "claude", "gemini")
+
+
 def make_reviewer():
-    """Claude if ANTHROPIC_API_KEY is set, otherwise the stub."""
-    api_key = os.environ.get("ANTHROPIC_API_KEY", "").strip()
-    if not api_key:
-        log.info("ANTHROPIC_API_KEY is not set: using the stub reviewer",
-                 extra={"reviewer": "stub"})
+    """The reviewer chosen by REVIEW_PROVIDER (stub, claude or gemini).
+
+    Unset or empty keeps the original rule: Claude if ANTHROPIC_API_KEY is set,
+    otherwise the stub. An unknown provider, or one whose key is missing, raises
+    ReviewerConfigError, whose message never holds a key.
+    """
+    provider = os.environ.get("REVIEW_PROVIDER", "").strip().lower()
+    anthropic_key = os.environ.get("ANTHROPIC_API_KEY", "").strip()
+    gemini_key = os.environ.get("GEMINI_API_KEY", "").strip()
+    if provider and provider not in PROVIDERS:
+        # The value is not echoed: it may have been pasted from somewhere it should not be.
+        raise ReviewerConfigError(
+            f"REVIEW_PROVIDER is not a known provider: use {', '.join(PROVIDERS)}, "
+            "or leave it empty")
+
+    if provider == "gemini":
+        from gemini_reviewer import DEFAULT_MODEL, GeminiReviewer
+        if not gemini_key:
+            raise ReviewerConfigError(
+                "REVIEW_PROVIDER is gemini but GEMINI_API_KEY is empty or not set")
+        model = os.environ.get("GEMINI_MODEL", "").strip() or DEFAULT_MODEL
+        chosen = GeminiReviewer(gemini_key, model=model)
+        log.info("using the Gemini reviewer",
+                 extra={"reviewer": "gemini", "provider": "gemini", "model": chosen.model})
+        return chosen
+    if provider == "stub":
+        log.info("REVIEW_PROVIDER is stub: using the stub reviewer",
+                 extra={"reviewer": "stub", "provider": "stub"})
         return StubReviewer()
-    log.info("using the Claude reviewer", extra={"reviewer": "claude", "model": MODEL})
-    return ClaudeReviewer(api_key)
+    if provider == "claude" and not anthropic_key:
+        raise ReviewerConfigError(
+            "REVIEW_PROVIDER is claude but ANTHROPIC_API_KEY is empty or not set")
+    if not anthropic_key:
+        if gemini_key:
+            log.warning("GEMINI_API_KEY is set but REVIEW_PROVIDER is not gemini: the key is "
+                        "ignored and nothing is sent to Google")
+        log.info("ANTHROPIC_API_KEY is not set: using the stub reviewer",
+                 extra={"reviewer": "stub", "provider": "stub"})
+        return StubReviewer()
+    log.info("using the Claude reviewer",
+             extra={"reviewer": "claude", "provider": "claude", "model": MODEL})
+    return ClaudeReviewer(anthropic_key)

@@ -9,7 +9,7 @@
 # The webhook is signed with WEBHOOK_SECRET from the environment if it is set,
 # otherwise with the value the running gateway was configured with (from .env).
 # The fixture's repository is made up, so the script refuses to run unless the
-# worker is in dry run with no GITHUB_TOKEN and no ANTHROPIC_API_KEY.
+# worker is in dry run with no GITHUB_TOKEN and no ANTHROPIC_API_KEY or GEMINI_API_KEY, and no model provider chosen.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -41,9 +41,12 @@ import os
 from comment_poster import is_dry_run
 if not is_dry_run():
     print("is in live mode (REVIEW_DRY_RUN is false)")
-for name in ("GITHUB_TOKEN", "ANTHROPIC_API_KEY"):
+for name in ("GITHUB_TOKEN", "ANTHROPIC_API_KEY", "GEMINI_API_KEY"):
     if os.environ.get(name, "").strip():
         print("has " + name + " set")
+provider = os.environ.get("REVIEW_PROVIDER", "").strip().lower()
+if provider in ("claude", "gemini"):
+    print("has REVIEW_PROVIDER=" + provider)
 print("checked")
 '
 for id in $(docker compose ps --status running -q worker | tr -d '\r'); do
@@ -51,7 +54,7 @@ for id in $(docker compose ps --status running -q worker | tr -d '\r'); do
     fail "could not check the worker's configuration"
   if [ "$result" != checked ]; then
     problems=$(printf '%s\n' "$result" | grep -v '^checked$' | tr '\n' ';')
-    fail "refusing to run: the worker ${problems%;}. The smoke test uses a made-up pull request and must not reach GitHub or Anthropic. Set REVIEW_DRY_RUN=true and leave GITHUB_TOKEN and ANTHROPIC_API_KEY empty in .env, then run: docker compose up -d"
+    fail "refusing to run: the worker ${problems%;}. The smoke test uses a made-up pull request and must not reach GitHub, Anthropic or Google. Set REVIEW_DRY_RUN=true, leave GITHUB_TOKEN, ANTHROPIC_API_KEY and GEMINI_API_KEY empty and REVIEW_PROVIDER unset (or stub) in .env, then run: docker compose up -d"
   fi
 done
 

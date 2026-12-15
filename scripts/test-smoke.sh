@@ -42,6 +42,8 @@ services:
       REVIEW_DRY_RUN: "$1"
       GITHUB_TOKEN: "$2"
       ANTHROPIC_API_KEY: "$3"
+      GEMINI_API_KEY: "${GEMINI_KEY_OVERRIDE:-}"
+      REVIEW_PROVIDER: "${PROVIDER_OVERRIDE:-}"
       HTTP_PROXY: http://127.0.0.1:9
       HTTPS_PROXY: http://127.0.0.1:9
 EOF
@@ -177,6 +179,16 @@ echo "ok"
 echo "== refuses a worker with an Anthropic key =="
 configure true "" "$fake_key" "$secret"
 refuses "ANTHROPIC_API_KEY"
+echo "ok"
+
+echo "== refuses a worker with a Gemini key =="
+GEMINI_KEY_OVERRIDE=$fake_key configure true "" "" "$secret"
+refuses "GEMINI_API_KEY"
+echo "ok"
+
+echo "== refuses a worker with REVIEW_PROVIDER=gemini =="
+PROVIDER_OVERRIDE=gemini GEMINI_KEY_OVERRIDE=$fake_key configure true "" "" "$secret"
+refuses "REVIEW_PROVIDER=gemini"
 echo "ok"
 
 echo "== empty webhook secret =="

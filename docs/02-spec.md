@@ -59,10 +59,11 @@ Stream entries have one field, "payload", holding JSON:
 
 ### Reviewer interface
 
-One function: review(diff_text, metadata) returning a review result. Two implementations:
+One function: review(diff_text, metadata) returning a review result. Three implementations (the third was added by ticket G-01):
 
 - **StubReviewer**: returns a fixed result. Used when ANTHROPIC_API_KEY is not set and in tests.
 - **ClaudeReviewer**: calls the Anthropic Messages API with a prompt asking for JSON only.
+- **GeminiReviewer**: calls the Google Gemini API (`generateContent`) with the same prompt and the same schema check. Chosen with REVIEW_PROVIDER=gemini.
 
 ### Review schema
 
@@ -90,6 +91,9 @@ One function: review(diff_text, metadata) returning a review result. Two impleme
 | REDIS_PASSWORD | both, and compose Redis | Redis password, required by Docker Compose. The gateway and worker use it as written when REDIS_URL holds no password |
 | GITHUB_TOKEN | worker | Token with pull-request read and comment access |
 | ANTHROPIC_API_KEY | worker | Optional. Stub reviewer is used if unset |
+| REVIEW_PROVIDER | worker | Optional: stub, claude or gemini. Unset: Claude if ANTHROPIC_API_KEY is set, otherwise the stub. An unknown value, or a provider without its key, stops the worker at startup |
+| GEMINI_API_KEY | worker | Optional. Needed for REVIEW_PROVIDER=gemini. The free tier may use prompts to improve Google products |
+| GEMINI_MODEL | worker | Optional. Overrides the default Gemini model |
 | REVIEW_DRY_RUN | worker | "true" by default. Set "false" to post comments |
 
 ## Non-functional requirements
