@@ -1,0 +1,5 @@
+# Only the manifest, the sources and the nginx configuration are needed.
+node_modules/
+dist/
+tests/
+.env

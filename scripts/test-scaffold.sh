@@ -15,7 +15,7 @@ cd "$(dirname "$0")/.."
 fail() { echo "FAIL: $1" >&2; exit 1; }
 
 echo "== checking required scaffold files =="
-for f in docker-compose.yml .env.example gateway/Dockerfile worker/Dockerfile; do
+for f in docker-compose.yml .env.example gateway/Dockerfile worker/Dockerfile dashboard/Dockerfile; do
   [ -f "$f" ] || fail "missing required file: $f"
 done
 echo "ok"
@@ -62,7 +62,7 @@ echo "== starting services =="
 docker compose up -d --build
 
 echo "== waiting for all services to be healthy or running =="
-services="redis postgres gateway worker api"
+services="redis postgres gateway worker api dashboard"
 deadline=$((SECONDS + 60))
 for svc in $services; do
   while true; do
@@ -87,7 +87,7 @@ echo "== all containers are healthy or running =="
 docker compose ps
 
 echo "== ports are published on 127.0.0.1 only =="
-for entry in redis:6379 postgres:5432 gateway:8080 api:8081; do
+for entry in redis:6379 postgres:5432 gateway:8080 api:8081 dashboard:3000; do
   svc=${entry%:*}
   port=${entry#*:}
   id=$(docker compose ps -q "$svc" | tr -d '\r')

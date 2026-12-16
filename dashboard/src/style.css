@@ -1,0 +1,159 @@
+:root {
+  color-scheme: light dark;
+  font-family: system-ui, sans-serif;
+  font-size: 15px;
+  --line: color-mix(in srgb, CanvasText 20%, Canvas);
+  --quiet: color-mix(in srgb, CanvasText 65%, Canvas);
+}
+
+body {
+  margin: 0 auto;
+  max-width: 70rem;
+  padding: 1rem;
+  overflow-wrap: anywhere;
+}
+
+header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  border-bottom: 1px solid var(--line);
+}
+
+h1 {
+  font-size: 1.4rem;
+}
+
+h2 {
+  font-size: 1.2rem;
+}
+
+button,
+input {
+  font: inherit;
+  padding: 0.3rem 0.7rem;
+}
+
+.entry {
+  max-width: 24rem;
+  margin: 4rem auto;
+}
+
+.entry input {
+  display: block;
+  box-sizing: border-box;
+  width: 100%;
+  margin: 0.3rem 0 0.8rem;
+}
+
+.quiet {
+  color: var(--quiet);
+  font-size: 0.9rem;
+}
+
+.mono {
+  font-family: ui-monospace, Consolas, monospace;
+  font-size: 0.85rem;
+}
+
+.text {
+  white-space: pre-wrap;
+  unicode-bidi: plaintext;
+}
+
+.problem,
+.notice {
+  border-left: 4px solid #c60;
+  padding-left: 0.6rem;
+}
+
+.tiles {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(13rem, 1fr));
+  gap: 0.8rem;
+}
+
+.tiles > div {
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 0.7rem;
+}
+
+.tiles dd {
+  margin: 0;
+  font-size: 1.5rem;
+}
+
+.tiles dd.quiet {
+  font-size: 0.85rem;
+}
+
+.scroll {
+  overflow-x: auto;
+}
+
+table {
+  border-collapse: collapse;
+  width: 100%;
+}
+
+th,
+td {
+  border-bottom: 1px solid var(--line);
+  padding: 0.5rem;
+  text-align: left;
+  vertical-align: top;
+}
+
+td {
+  overflow-wrap: break-word;
+}
+
+.badge {
+  display: inline-block;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  padding: 0 0.4rem;
+  margin: 0 0.4rem 0.2rem 0;
+  font-size: 0.8rem;
+  white-space: nowrap;
+}
+
+td bdi + .badge {
+  margin-left: 0.5rem;
+}
+
+.completed {
+  border-color: #2a8a3e;
+}
+
+.retrying,
+.warning,
+.mark {
+  border-color: #c60;
+}
+
+.dead,
+.error {
+  border-color: #c22;
+}
+
+.facts {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: 0.3rem 1rem;
+}
+
+.facts dd {
+  margin: 0;
+}
+
+.findings {
+  list-style: none;
+  padding: 0;
+}
+
+.findings li {
+  border-top: 1px solid var(--line);
+  padding-top: 0.6rem;
+}
