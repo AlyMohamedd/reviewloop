@@ -352,3 +352,10 @@ Running log of what each Milestone 1 ticket did, decisions made, and anything le
 
 - Added docs/06-plan-m2.md, tickets M2-01 to M2-05 and M2-GA (needs owner), and docs/07-github-app-todo.md.
 - Decisions: records are written after the acknowledgement, so the database cannot threaten the reclaim time, at the price of losing a record in a crash; the API is a separate Python service, not part of the public-facing gateway; `POSTGRES_PASSWORD` is required by Compose, so **existing `.env` files need it added**.
+
+### M2-01: Postgres in Compose and migrations
+
+- Added the `postgres` service (127.0.0.1:5432, volume `postgres-data`, required `POSTGRES_PASSWORD`), `worker/migrate.py`, `worker/migrations/001_records.sql` (jobs, reviews, findings), `psycopg[binary]`, a Postgres service in CI, and the README upgrade note. **Existing `.env` files need `POSTGRES_PASSWORD` added.** Nothing writes to the tables yet (M2-02).
+- Decisions: migrations run in a background thread that retries (1 s doubling to 30 s) until they work, so the database never holds up a job. The worker depends on postgres being *started*, not healthy, so tables can appear a few seconds after `up --wait` returns. Without `POSTGRES_PASSWORD` outside Compose, no database is used. New optional variables `POSTGRES_HOST`, `_PORT`, `_USER`, `_DB`. One row per delivery ID in `jobs` and at most one review per job; M2-02 can change this with a new migration.
+- Checked: worker tests with a disposable Postgres 771 passed, 1 skipped; Go tests passed; in a fresh clone `up -d --build --wait` was healthy, the tables existed, and `smoke.sh`, `test-scaffold.sh` and `test-smoke.sh` passed.
+- Not done: `test-durability.sh` was not run (the command holding it was denied by the permission system, and it was not retried). The volume `reviewloop-smoke-test_postgres-data`, made by `test-smoke.sh`, is left on this machine for the same reason; it holds only empty tables.
