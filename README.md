@@ -21,7 +21,7 @@ No GitHub account, API key or cloud service is needed.
 | Gateway tests | Go 1.26 or newer (see `gateway/go.mod`) and Docker |
 | Worker tests | Python 3.12 and Docker |
 
-Ports 8080 and 6379 must be free. Compose publishes both on **127.0.0.1 only**, so other machines cannot connect to them, and Redis requires a [password](#redis-password).
+Ports 8080, 6379 and 5432 must be free. Compose publishes all three on **127.0.0.1 only**, so other machines cannot connect to them, and Redis requires a [password](#redis-password).
 
 Commands are for **Git Bash on Windows**. On Linux they are the same unless noted; macOS has not been tried. [PowerShell](#powershell) differences are listed below.
 
@@ -41,6 +41,8 @@ The copied `.env` works as it is for local use:
 | `WEBHOOK_SECRET` | `change-me` | Shared HMAC secret. If empty, every webhook is rejected. **Replace it before the gateway is reachable by anyone else.** |
 | `REDIS_URL` | `redis://redis:6379/0` | The Compose Redis |
 | `REDIS_PASSWORD` | `change-me-redis` | Required. See [Redis password](#redis-password) |
+| `POSTGRES_PASSWORD` | `change-me-postgres` | Required. See [Database](#database) |
+| `POSTGRES_HOST`, `_PORT`, `_USER`, `_DB` | empty | Empty: `postgres`, 5432, `reviewloop`, `reviewloop` |
 | `GITHUB_TOKEN` | empty | Needed to read real pull requests and to post comments |
 | `ANTHROPIC_API_KEY` | empty | Empty means the stub reviewer: no model is called |
 | `REVIEW_PROVIDER` | empty | `stub`, `claude` or `gemini`. Empty: Claude if `ANTHROPIC_API_KEY` is set, otherwise the stub. See [Reviewer providers](#reviewer-providers) |
@@ -82,6 +84,18 @@ Until you do, every `docker compose` command, including `ps`, `logs` and `down`,
 **Where it can be read.** It is kept in plain text in `.env`, and it is in the environment of all three containers (as `REDISCLI_AUTH` in Redis), so anyone who can use Docker on this machine can read it with `docker inspect` or `docker compose config`. It is not in the containers' commands or process arguments, and the services do not log it.
 
 Inside the Redis container `redis-cli` authenticates by itself. From the host, set `REDISCLI_AUTH` for your own client rather than passing the password with `-a`.
+
+### Database
+
+Compose also runs PostgreSQL on 127.0.0.1:5432, with its data in the named volume `postgres-data`. The worker creates the tables from [worker/migrations](worker/migrations) at startup, in the background: while the database is down it logs a warning, retries, and keeps processing jobs. Nothing is written to the tables yet (Milestone 2, ticket M2-02).
+
+**If your `.env` is older than this setting**, add this line to it before any `docker compose` command, which otherwise stops with `required variable POSTGRES_PASSWORD is missing a value`:
+
+~~~
+POSTGRES_PASSWORD=<a password of your choice>
+~~~
+
+The quoting rules under [Redis password](#redis-password) apply. **Postgres reads the password only when it creates the volume.** Changing it in `.env` later does not change it in the database, and the worker is then refused. Change it in both places (`docker compose exec postgres psql -U reviewloop -c '\password'`, then `.env` and `docker compose up -d`), or erase the data with `docker compose down -v`, which erases Redis too. `POSTGRES_USER` and `POSTGRES_DB` likewise take effect only on a new volume. The password is in the environment of the containers, so anyone who can use Docker here can read it; it is not in their commands or process arguments.
 
 ### Smoke test
 
@@ -126,10 +140,10 @@ Redis runs with an append-only file (`appendonly yes`, `appendfsync everysec`) i
 **Wiping the data on purpose.**
 
 ~~~bash
-docker compose down -v   # removes the containers, the network and the redis-data volume
+docker compose down -v   # removes the containers, the network and the redis-data and postgres-data volumes
 ~~~
 
-This cannot be undone and discards the queue, the dead letters and the dedupe keys. It touches only this project's volume. To keep the stack running, `docker compose exec -T redis redis-cli FLUSHALL` empties Redis instead (the worker recreates its group by itself).
+This cannot be undone and discards the queue, the dead letters and the dedupe keys. It erases the database as well, and touches only this project's volumes. To keep the stack running, `docker compose exec -T redis redis-cli FLUSHALL` empties Redis instead (the worker recreates its group by itself).
 
 **Upgrading from the version with no volume.** The old Redis kept its data in an anonymous volume, which the new Compose file does not use, so **after the first `docker compose up -d` Redis is empty**: queued jobs, dead letters and dedupe keys from before are not carried over. The old volume is left behind, unused. Before upgrading, let the queue finish (`docker compose exec -T redis redis-cli XPENDING reviews:jobs reviewers` should show 0) and keep a copy of any dead letters you want: `docker compose exec -T redis redis-cli XRANGE reviews:dead - + > dead-letters.txt`. Leftover anonymous volumes show up in `docker volume ls` with a long hexadecimal name; check with `docker volume inspect` before removing any.
 
@@ -267,11 +281,21 @@ cd ..
 docker stop reviewloop-test
 ~~~
 
+The database tests need a Postgres and are **skipped** unless `TEST_DATABASE_URL` is set (CI sets it). The server must be disposable; each test creates and drops a database of its own on it:
+
+~~~bash
+docker run -d --rm --name reviewloop-test-pg -p 127.0.0.1:5433:5432 -e POSTGRES_PASSWORD=test-only postgres:17-alpine
+cd worker
+TEST_DATABASE_URL=postgresql://postgres:test-only@127.0.0.1:5433/postgres .venv/Scripts/python -m pytest
+cd ..
+docker stop reviewloop-test-pg
+~~~
+
 On Windows one test (SIGTERM to another process) is skipped.
 
 ### Scripts and CI
 
-- `bash scripts/test-scaffold.sh` checks that the stack starts, that its ports are bound to 127.0.0.1 only and that Redis refuses commands without the password. It uses your `.env` (a throwaway password if there is none) and ends with `docker compose down`.
+- `bash scripts/test-scaffold.sh` checks that the stack starts, that its ports are bound to 127.0.0.1 only, that Compose requires both passwords and that Redis refuses commands without one. It uses your `.env` (a throwaway password if there is none) and ends with `docker compose down`.
 - `bash scripts/test-smoke.sh` tests the smoke script against its own Compose project. Stop your stack first.
 - `bash scripts/test-durability.sh` checks that jobs, dedupe keys and dead letters survive `down`/`up` and a killed Redis. It takes about two and a half minutes. It builds and runs its own, newly named Compose project, refuses a live or tokened worker like the smoke test, and at the end removes that project and its volume (`down -v`). Your stack and volume are not touched, but stop the stack first: the ports are the same.
 - [CI](.github/workflows/ci.yml) builds, vets and tests the gateway and runs the worker tests on every push and pull request. It does not build the Docker images or run these scripts.

@@ -7,6 +7,7 @@ import socket
 import sys
 from functools import partial
 
+import migrate
 from consumer import Consumer, Stop, connect
 from handler import handle_job
 from logs import setup_logging
@@ -42,6 +43,8 @@ def main():
 
     stop = Stop()
     install_signal_handlers(stop)
+    # In the background: a database that is down never holds up a job.
+    migrate.start_in_background()
     name = f"{socket.gethostname()}-{os.getpid()}"
     log.info("worker started", extra={"consumer": name})
     handler = partial(handle_job, reviewer=reviewer)
