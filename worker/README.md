@@ -10,6 +10,84 @@ At startup the worker applies `migrations/*.sql` to Postgres (`migrate.py`), fro
 
 **Records** (`records.py`). Once an attempt's outcome is decided (after the acknowledgement or the dead-letter, or after a failure) the worker stores the job and its review: one `jobs` row per delivery ID, with status `retrying`, `completed`, `skipped` or `dead`, and at most one review with its findings. A thread of its own writes them (3 s connect and statement timeouts, a write given up on after 10 s, up to 100 waiting), so a database that is down or hangs never delays or fails a job; **the record is then lost** with a warning, as it is in a crash just after the acknowledgement. A row that is `completed` or `skipped` changes only if the job completes again, and a posted review is replaced only by another posted one. The diff is not stored, and strings that look like secrets (tokens, keys, private key blocks, `password=...`) are replaced first: a safeguard, not a guarantee. A comment posted on an attempt that then failed (a lost reply) stays recorded as not posted.
 
+## API
+
+`api.py` is a second service (`api` in Compose: this image, another command), a read-only API over the records on 127.0.0.1:8081. It applies the migrations at startup, like the worker.
+
+~~~bash
+curl -s -H "Authorization: Bearer $DASHBOARD_TOKEN" http://127.0.0.1:8081/api/reviews
+~~~
+
+`$DASHBOARD_TOKEN` is the value you set in `.env` (your shell does not read that file by itself). Empty, or a value starting `change-me` (the public placeholder of `.env.example`), refuses every `/api` request and logs a warning at startup. After changing it run `docker compose up -d`.
+
+GET only. `/healthz` (`{"status":"ok"}`) needs no token and does not check the database. Errors are `{"error": "..."}` with 400 (a bad parameter), 401 (no or wrong token), 404, 405, 500 or 503 (database unavailable or not yet migrated). No CORS headers are sent, so a page from another origin cannot read the answers: the dashboard forwards `/api` from its own origin. A statement times out after 3 s, a connection is cut after 15 s, and at most 16 are served at once (further ones are closed).
+
+**`GET /api/reviews?limit=&before=`**: jobs, newest first (in the order they were first recorded), including those without a review. `limit` is 1 or more, default 20, capped at 100. `before` is an `id`: only older jobs. `next_before` is the `before` of the next page, or `null` at the end. Other or repeated parameters are refused.
+
+~~~json
+{
+  "items": [{
+    "id": 7,
+    "delivery_id": "1b4f...",
+    "repo": "octo-org/example",
+    "pr_number": 42,
+    "head_sha": "aaaa...",
+    "action": "opened",
+    "status": "completed",
+    "attempts": 1,
+    "enqueued_at": "2026-12-16T10:00:00Z",
+    "started_at": "2026-12-16T10:00:00.120000Z",
+    "finished_at": "2026-12-16T10:00:01.500000Z",
+    "duration_ms": 1380,
+    "error": null,
+    "review": {
+      "reviewer": "stub",
+      "model": null,
+      "posted": false,
+      "sample": true,
+      "truncated": false,
+      "created_at": "2026-12-16T10:00:01.510000Z",
+      "findings": {"total": 0, "info": 0, "warning": 0, "error": 0},
+      "failed_files_count": 0,
+      "dropped_files_count": 0
+    }
+  }],
+  "next_before": null
+}
+~~~
+
+- `status` is `retrying`, `completed`, `skipped` or `dead`. `review` is `null` for a job without one; a `retrying` or `dead` job may have a partial or unposted one.
+- `repo`, `pr_number`, `head_sha`, `action`, the times, `duration_ms`, `error` and `model` can be `null`.
+- `sample` (the built-in sample diff, not the pull request) and `truncated` (only part of the diff was reviewed) are `null`, unknown, for reviews stored before M2-03.
+
+**`GET /api/reviews/{id}`**: one job, the same object. Its `review`, if not `null`, has `finding_counts` in place of the counts under `findings`, and adds:
+
+~~~json
+{
+  "finding_counts": {"total": 1, "info": 0, "warning": 0, "error": 1},
+  "summary": "...",
+  "findings": [{"file": "a.py", "line": 3, "severity": "error", "comment": "..."}],
+  "failed_files": ["c.py (HTTP 503)"],
+  "dropped_files": ["big.bin"],
+  "more_dropped_files": false
+}
+~~~
+
+`dropped_files_count` can be larger than the names in `dropped_files`; `more_dropped_files` means there may be still more, not counted (`null` if unknown). Findings are in the reviewer's order, at most 1000. `summary`, `comment`, `file`, the file lists and `error` are untrusted text: show them as text, never as HTML or Markdown.
+
+**`GET /api/stats`**: `average_duration_ms` is over completed jobs, `null` if there are none.
+
+~~~json
+{
+  "jobs": {"total": 1, "by_status": {"retrying": 0, "completed": 1, "skipped": 0, "dead": 0}},
+  "reviews": {"total": 1, "posted": 0, "sample": 1, "truncated": 0},
+  "findings": {"total": 0, "info": 0, "warning": 0, "error": 0},
+  "average_duration_ms": 1380
+}
+~~~
+
+## Reviewers
+
 `REVIEW_PROVIDER` picks the reviewer (`stub`, `claude` or `gemini`). Unset, it is the stub when `ANTHROPIC_API_KEY` is empty (the default) and Claude when it is set. `REVIEW_PROVIDER=gemini` with `GEMINI_API_KEY` (and optionally `GEMINI_MODEL`) sends the diff to Google's Gemini API instead, in `gemini_reviewer.py`; it shares the schema, prompt and parsing in `reviewer.py`. A bad setting (an unknown provider, or `claude` or `gemini` without its key or with a malformed key or model) makes `main.py` log an error and exit with status 1 before it connects to Redis; the message never contains a key. **The free Gemini tier may use prompts to improve Google's products, so use it only on public or throwaway repositories** (the root README has the details). A Gemini 429, 5xx or network error fails that call at once with `Retry-After` logged, and nothing sleeps or retries inside the job. Gemini reviews a larger diff file by file (small files together, at most 8 calls, 3 at a time); if some calls fail, the job is retried while attempts remain, and only the last attempt posts the others' findings and names the files not reviewed; if all fail the job fails. The consumer tells the handler the attempt (`Job.attempt`, `Job.last_attempt`).
 
 Only `REVIEW_DRY_RUN=false` posts the review as a comment on the pull request, which needs a `GITHUB_TOKEN`. Any other value, or none, is a dry run: the comment is only logged, in the `body` field of the line `dry run: review comment not posted`. A live run without `ANTHROPIC_API_KEY` posts a comment marked as a stub review.

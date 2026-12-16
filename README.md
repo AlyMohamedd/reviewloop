@@ -34,7 +34,7 @@ cp .env.example .env
 docker compose up -d --build
 ~~~
 
-The copied `.env` works as it is for local use:
+The copied `.env` works as it is for local use (only the read-only API needs you to set a token first):
 
 | Variable | Example value | Meaning |
 |---|---|---|
@@ -43,6 +43,7 @@ The copied `.env` works as it is for local use:
 | `REDIS_PASSWORD` | `change-me-redis` | Required. See [Redis password](#redis-password) |
 | `POSTGRES_PASSWORD` | `change-me-postgres` | Required. See [Database](#database) |
 | `POSTGRES_HOST`, `_PORT`, `_USER`, `_DB` | empty | Empty: `postgres`, 5432, `reviewloop`, `reviewloop` |
+| `DASHBOARD_TOKEN` | `change-me-dashboard` | Token of the read-only API on 127.0.0.1:8081. **The placeholder is refused**: set your own to use the API. See [worker/README.md](worker/README.md#api) |
 | `GITHUB_TOKEN` | empty | Needed to read real pull requests and to post comments |
 | `ANTHROPIC_API_KEY` | empty | Empty means the stub reviewer: no model is called |
 | `REVIEW_PROVIDER` | empty | `stub`, `claude` or `gemini`. Empty: Claude if `ANTHROPIC_API_KEY` is set, otherwise the stub. See [Reviewer providers](#reviewer-providers) |

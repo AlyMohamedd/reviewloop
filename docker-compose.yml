@@ -79,6 +79,8 @@ services:
     environment:
       REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
       REDIS_PASSWORD: *redis-password
+      # The only public-facing service has no use for the API's token.
+      DASHBOARD_TOKEN: ""
     ports:
       - "127.0.0.1:8080:8080"
     healthcheck:
@@ -109,6 +111,31 @@ services:
         condition: service_healthy
       # Not "healthy": a database that is down must not keep jobs from being
       # processed. The worker retries its migrations until Postgres answers.
+      postgres:
+        condition: service_started
+
+  # The read-only API over the records: the worker's image with another command.
+  # It gets only what it needs, not the whole of .env.
+  api:
+    build: ./worker
+    command: ["python", "api.py"]
+    restart: unless-stopped
+    environment:
+      # Not required: empty, or the placeholder, refuses every /api request.
+      DASHBOARD_TOKEN: ${DASHBOARD_TOKEN:-}
+      POSTGRES_PASSWORD: *postgres-password
+      POSTGRES_HOST: ${POSTGRES_HOST:-postgres}
+      POSTGRES_PORT: ${POSTGRES_PORT:-}
+      POSTGRES_USER: ${POSTGRES_USER:-}
+      POSTGRES_DB: ${POSTGRES_DB:-}
+    ports:
+      - "127.0.0.1:8081:8081"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8081/healthz', timeout=2)"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+    depends_on:
       postgres:
         condition: service_started
 

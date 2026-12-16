@@ -62,7 +62,7 @@ echo "== starting services =="
 docker compose up -d --build
 
 echo "== waiting for all services to be healthy or running =="
-services="redis postgres gateway worker"
+services="redis postgres gateway worker api"
 deadline=$((SECONDS + 60))
 for svc in $services; do
   while true; do
@@ -87,7 +87,7 @@ echo "== all containers are healthy or running =="
 docker compose ps
 
 echo "== ports are published on 127.0.0.1 only =="
-for entry in redis:6379 postgres:5432 gateway:8080; do
+for entry in redis:6379 postgres:5432 gateway:8080 api:8081; do
   svc=${entry%:*}
   port=${entry#*:}
   id=$(docker compose ps -q "$svc" | tr -d '\r')
