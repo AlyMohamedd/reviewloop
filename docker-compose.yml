@@ -139,6 +139,23 @@ services:
       postgres:
         condition: service_started
 
+  # The web page over the API: static files, and /api forwarded to "api". It gets
+  # no environment at all: the token is typed into the page.
+  dashboard:
+    build: ./dashboard
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:3000:3000"
+    healthcheck:
+      # nginx alone: a database or API that is down shows on the page instead.
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:3000/healthz"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+    depends_on:
+      api:
+        condition: service_started
+
 volumes:
   # Named <project>_redis-data; the project is the folder name by default.
   redis-data:
