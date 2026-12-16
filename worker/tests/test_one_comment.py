@@ -37,7 +37,7 @@ class Gemini(StubReviewer):
     def review(self, diff_text, metadata):
         return Review(summary="The second review.", truncated=False,
                       findings=(Finding("a.py", 1, "info", "New."),),
-                      reviewer="gemini", model="gemini-test-model")
+                      reviewer="gemini", model="gemini-test-model", sample=False)
 
 
 def push(github, head):
