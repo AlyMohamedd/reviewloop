@@ -183,7 +183,7 @@ Redis runs with an append-only file (`appendonly yes`, `appendfsync everysec`) i
 
 The points below about what is kept and lost are about Redis, except where they name records.
 
-**What is kept.** Everything in Redis survives `docker compose down` then `up`, `docker compose restart redis`, a recreated container, and killing the Redis process (`docker compose kill redis`; start it again with `docker compose up -d`, as Redis has no restart policy): jobs that were queued, jobs that were taken but not finished (they are redelivered after 60 idle seconds, and their attempt count is kept), `reviews:dead`, and the dedupe keys with their remaining 24 hour expiry. While the stack is down, time still passes for the expiry. Jobs queued while the worker is stopped are processed when it starts. `bash scripts/test-durability.sh` checks the jobs, dedupe keys and dead letters across `down`/`up` and a killed Redis; it has not been run since PostgreSQL was added, and it does not check the records.
+**What is kept.** Everything in Redis survives `docker compose down` then `up`, `docker compose restart redis`, a recreated container, and killing the Redis process (`docker compose kill redis`; start it again with `docker compose up -d`, as Redis has no restart policy): jobs that were queued, jobs that were taken but not finished (they are redelivered after 60 idle seconds, and their attempt count is kept), `reviews:dead`, and the dedupe keys with their remaining 24 hour expiry. While the stack is down, time still passes for the expiry. Jobs queued while the worker is stopped are processed when it starts. The records that were written likewise survive `docker compose down` then `up` and a killed PostgreSQL (start it again with `docker compose up -d`); while it is down, jobs are still processed, and their records are lost. `bash scripts/test-durability.sh` checks all of this; a failure of the machine itself was not tried.
 
 **What can still be lost.**
 
@@ -374,7 +374,7 @@ The component tests use a fake `fetch`; they do not call the API.
 
 - `bash scripts/test-scaffold.sh` checks that the stack starts, that its ports are bound to 127.0.0.1 only, that Compose requires both passwords and that Redis refuses commands without one. It does not test the database password, the API token or the dashboard page. It uses your `.env` (a throwaway password if there is none) and ends with `docker compose down`.
 - `bash scripts/test-smoke.sh` tests the smoke script against its own Compose project. Stop your stack first. It last passed with G-04. It leaves that project's volumes behind.
-- `bash scripts/test-durability.sh` checks that jobs, dedupe keys and dead letters survive `down`/`up` and a killed Redis. It takes about two and a half minutes. It builds and runs its own, newly named Compose project, refuses a live or tokened worker like the smoke test, and at the end removes that project and its volume (`down -v`). Your stack and volume are not touched, but stop the stack first: the ports are the same. **It has not been run since PostgreSQL was added.**
+- `bash scripts/test-durability.sh` checks that jobs, dedupe keys, dead letters and records survive `down`/`up`, a killed Redis and a killed PostgreSQL. It takes about three minutes. It builds and runs its own, newly named Compose project (`rl-g06-...`), refuses a live or tokened worker like the smoke test, and at the end removes that project and its volumes (`down -v`). Your stack and volumes are not touched, but stop the stack first: the ports are the same, and it refuses to run while one is in use.
 - [CI](.github/workflows/ci.yml) runs on every push and pull request: it builds, vets and tests the gateway, runs the worker tests with Redis and PostgreSQL, and tests, type checks and builds the dashboard. It does not build the Docker images or run these scripts.
 
 ## Architecture
@@ -554,7 +554,6 @@ These are known and not fixed. Details are in [docs/PROGRESS.md](docs/PROGRESS.m
 **Not verified**
 
 - The dashboard in browsers other than Chrome, and findings or file lists on a running stack (only in component tests).
-- `scripts/test-durability.sh` since PostgreSQL was added.
 - Anything against the real Anthropic API. Gemini and GitHub have only had the short trial in [Demo](#demo): one repository, one model, one run per pull request.
 - A native Linux Docker engine, latency under concurrent load, and Docker restarting a crashed worker.
 

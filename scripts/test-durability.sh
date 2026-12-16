@@ -384,4 +384,4 @@ mounts=$(mount_of postgres)
   fail "postgres mounts: $mounts"
 echo "ok"
 
-echo "PASS: queued and pending jobs, dedupe keys and dead letters and records survived down/up, a killed redis and a killed postgres"
+echo "PASS: queued and pending jobs, dedupe keys, dead letters and records survived down/up, a killed redis and a killed postgres"
