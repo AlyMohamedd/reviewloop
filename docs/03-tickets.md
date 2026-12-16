@@ -216,6 +216,17 @@ Acceptance criteria:
 
 - Done when: the worker and gateway tests pass with GitHub faked, CI is green, and `scripts/smoke.sh` passes on a fresh clone with the stub.
 
+## G-06 Durability test with Postgres
+`scripts/test-durability.sh` had not been run since Postgres was added, and did not check the records.
+
+Acceptance criteria:
+1. The script shows that the records (jobs, reviews, findings) are unchanged after `docker compose down` then `up`, and after Postgres is killed; a job is still processed while Postgres is down, and the running worker records again afterwards. The Redis checks remain.
+2. It runs only in a compose project named `rl-g06-<timestamp>...` that did not exist before, passes that name to every compose command, and cleans up only with `docker compose -p <name> down -v`. No `docker volume rm`, no prune, no `docker compose config`.
+3. It refuses to run if the project already has containers, volumes, networks or images, if a port it needs is in use, or if the compose file could name something outside the project.
+4. It passes from a fresh clone with the stub reviewer, and what it finds is fixed.
+
+- Done when: the script passes on a fresh clone, the worker and gateway tests pass and CI is green.
+
 ## D-01 README demo from the trial runs
 
 Acceptance criteria:
