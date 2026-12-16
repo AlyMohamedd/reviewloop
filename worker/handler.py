@@ -14,7 +14,7 @@ from dataclasses import replace
 
 from comment_poster import find_posted_comment, is_dry_run, publish_review
 from diff_fetcher import API_URL, Diff, fetch_diff
-from reviewer import ReviewMetadata
+from reviewer import ReviewError, ReviewMetadata
 from sample_diff import SAMPLE_DIFF
 
 # Seconds from the start of a job by which the review, including the diff fetch
@@ -77,5 +77,14 @@ def handle_job(job, *, reviewer, base_url=API_URL):
                "findings": len(review.findings), "truncated": review.truncated,
                "sample": review.sample, "failed_files": len(review.failed)},
     )
+    # Some calls to the model failed: try the whole review again while there is
+    # an attempt left, and only then settle for part of it. Nothing is kept
+    # between attempts. Files left out by the size cap are not failed calls.
+    if review.failed and not job.last_attempt:
+        reasons = ", ".join(sorted({why for _, why in review.failed}))
+        count = len(review.failed)
+        raise ReviewError(
+            f"partial review on attempt {job.attempt}: {count} "
+            f"{'file' if count == 1 else 'files'} not reviewed ({reasons}), so the job is retried")
     # Last, so that the job is acknowledged only once the comment is out.
     publish_review(job, review, base_url=base_url)

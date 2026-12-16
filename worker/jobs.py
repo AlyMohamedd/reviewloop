@@ -2,7 +2,7 @@
 
 import json
 import re
-from dataclasses import dataclass, fields
+from dataclasses import MISSING, dataclass, fields
 
 MAX_LOGGED_ID_LENGTH = 200
 
@@ -23,6 +23,9 @@ class Job:
     head_sha: str
     action: str
     enqueued_at: str
+    # Not part of the payload: the consumer sets these for each delivery.
+    attempt: int = 1
+    last_attempt: bool = True  # if this one fails, there is no other
 
 
 def is_valid_sha(value):
@@ -50,7 +53,8 @@ def _decode(raw):
 def parse_job(raw):
     """Turn the raw bytes of the payload field into a Job."""
     data = _decode(raw)
-    values = {field.name: data.get(field.name) for field in fields(Job)}
+    values = {field.name: data.get(field.name) for field in fields(Job)
+              if field.default is MISSING}
     for name, value in values.items():
         if name == "pr_number":
             valid = type(value) is int and value > 0
