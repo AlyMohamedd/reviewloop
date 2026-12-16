@@ -37,6 +37,9 @@ DRY_RUN_MESSAGE = "dry run: review comment not posted"
 MAX_BODY_BYTES = 60_000
 MAX_FILE_LENGTH = 300
 _NOTE_BYTES = 200  # set aside for the note that findings were left out
+# Of each list of files that were not reviewed.
+MAX_LISTED_FILES = 30
+MAX_LIST_BYTES = 8_000
 _WRAP_WIDTH = 90
 
 # Seconds. A review is done at most 45 seconds into a job, so these keep the POST
@@ -57,6 +60,9 @@ _CHUNK_BYTES = 64 * 1024
 
 _NEXT_LINK = re.compile(r'<([^<>]*)>\s*;\s*rel="?next"?')
 _BACKTICKS = re.compile(r"`+")
+_REVIEWER_NAMES = {"claude": "Claude", "gemini": "Gemini"}
+# The model ID is shown as plain text, so only the shape of an ID is.
+_MODEL_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._\-]{0,79}")
 
 log = logging.getLogger("worker")
 
@@ -124,6 +130,31 @@ def marker_for(job):
             f"head={job.head_sha.lower()} -->")
 
 
+def _byline(review):
+    if review.reviewer == "stub":
+        return ("Review by stub. **Stub review: no model was called** and the changes were "
+                "not reviewed.")
+    name = _REVIEWER_NAMES.get(review.reviewer, "an unknown reviewer")
+    if _MODEL_ID.fullmatch(review.model):
+        name += f" ({review.model})"
+    return f"Review by {name}. It is automated, can be wrong and does not replace a human review."
+
+
+def _file_list(entries, total):
+    """A Markdown list of (name, note), capped in length. total counts all the
+    files, named or not."""
+    lines, size = [], 0
+    for name, note in entries[:MAX_LISTED_FILES]:
+        line = f"- {_code_span(name)}{note}"
+        size += len(line.encode()) + 1
+        if size > MAX_LIST_BYTES:
+            break
+        lines.append(line)
+    if total > len(lines):
+        lines.append(f"- and {total - len(lines)} more")
+    return "\n".join(lines)
+
+
 def format_comment(review, job=None):
     """The Markdown body of the summary comment, at most MAX_BODY_BYTES long.
     With a job, its marker is the first line."""
@@ -132,18 +163,29 @@ def format_comment(review, job=None):
     if review.sample:
         parts.append("**Sample review:** this is about ReviewLoop's built-in sample diff, "
                      "not about this pull request.")
-    if review.reviewer == "stub":
-        parts.append("**Stub review: no model was called** and the changes were not reviewed.")
-    else:
-        parts.append("Review by Claude. It is automated, can be wrong and does not replace "
-                     "a human review.")
+    parts.append(_byline(review))
     if review.truncated:
         parts.append("**Incomplete:** the diff was too large, so not all of it was reviewed.")
+        total = max(review.omitted_files, len(review.omitted))
+        if total:
+            parts.append("Not reviewed, left out because of the size limit:")
+            parts.append(_file_list([(name, "") for name in review.omitted], total))
+        if review.unread:
+            parts.append("Reading the diff stopped at its size limit, so there may be further "
+                         "files that are not named or counted here.")
+    if review.failed:
+        parts.append("**Incomplete:** these files were not reviewed, because the call to the "
+                     "model failed:")
+        # The reasons are fixed words of the reviewer, never text from a reply.
+        parts.append(_file_list([(name, f" ({why})") for name, why in review.failed],
+                                len(review.failed)))
     parts.append(_code_block(review.summary))
 
     total = len(review.findings)
     if not total:
-        if review.reviewer != "stub":
+        if review.truncated or review.failed:
+            parts.append("No findings in what was reviewed. The rest was not reviewed.")
+        elif review.reviewer != "stub":
             parts.append("No findings.")
         return "\n\n".join(parts) + "\n"
 
@@ -166,7 +208,7 @@ def publish_review(job, review, *, base_url=API_URL):
     body = format_comment(review, job)
     details = {"repo": job.repo, "pr_number": job.pr_number, "reviewer": review.reviewer,
                "findings": len(review.findings), "truncated": review.truncated,
-               "sample": review.sample}
+               "sample": review.sample, "failed_files": len(review.failed)}
     if is_dry_run():
         log.info(DRY_RUN_MESSAGE, extra={**details, "body": body})
         return

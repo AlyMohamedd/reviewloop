@@ -33,6 +33,10 @@ CONNECT_TIMEOUT = 5
 READ_TIMEOUT = 10
 DEADLINE = 20
 
+# Of files that are left out, this many are named; the rest are only counted.
+MAX_OMITTED_NAMES = 200
+_HEADER_BYTES = 16 * 1024  # of each file, enough to hold the lines that name it
+
 _CHUNK_BYTES = 64 * 1024
 _FILE_START = b"diff --git "
 # Inside a file, every line of a diff starts with another character.
@@ -62,6 +66,8 @@ class Diff:
     files: int  # files in text
     omitted_files: int  # a lower bound if reading stopped at the read limit
     sample: bool = False  # the built-in sample, not the pull request
+    omitted_names: tuple = ()  # of the files left out, at most MAX_OMITTED_NAMES
+    unread: bool = False  # reading stopped, so there may be files not even counted
 
 
 class _WholeFiles:
@@ -72,6 +78,8 @@ class _WholeFiles:
         self.kept = bytearray()
         self.files = 0
         self.omitted = 0
+        self.omitted_names = []
+        self._head = bytearray()  # the start of the current file, kept or not
         self._pending = bytearray()  # not yet assigned to a file
         self._file = bytearray()  # the current file, while it still fits
         self._size = 0  # of the current file, whether or not it fits
@@ -95,7 +103,7 @@ class _WholeFiles:
             self._check_start()
         self._add(len(self._pending))
         if not complete:
-            self.omitted += 1
+            self._omit()
         elif self._size:
             self._end_file()
 
@@ -111,6 +119,7 @@ class _WholeFiles:
         """Move the first count pending bytes to the current file."""
         if count <= 0:
             return
+        self._head += self._pending[:min(count, max(0, _HEADER_BYTES - len(self._head)))]
         self._size += count
         if self._fits():
             self._file += self._pending[:count]
@@ -123,9 +132,82 @@ class _WholeFiles:
             self.kept += self._file
             self.files += 1
         else:
-            self.omitted += 1
+            self._omit()
         self._file.clear()
+        self._head.clear()
         self._size = 0
+
+    def _omit(self):
+        self.omitted += 1
+        if len(self.omitted_names) < MAX_OMITTED_NAMES:
+            name = file_name(bytes(self._head))
+            if name:
+                self.omitted_names.append(name)
+
+
+def split_files(text):
+    """The diff of each file in a diff, in order."""
+    return [part for part in re.split(r"(?m)^(?=diff --git )", text) if part]
+
+
+# How git writes a path with unusual characters: in double quotes, like a C string.
+_QUOTED = re.compile(rb'"((?:[^"\\]|\\.)*)"')
+_ESCAPE = re.compile(rb"\\([0-7]{3}|.)")
+_ESCAPES = {b"a": b"\a", b"b": b"\b", b"f": b"\f", b"n": b"\n", b"r": b"\r", b"t": b"\t",
+            b"v": b"\v"}
+
+
+def _unquote(match):
+    code = match[1]
+    if len(code) == 3:
+        return bytes([int(code, 8) & 0xFF])
+    return _ESCAPES.get(code, code)
+
+
+def _path(raw, prefix=b""):
+    """A path as one header line gives it, or None for /dev/null."""
+    quoted = _QUOTED.match(raw)
+    if quoted:
+        raw = _ESCAPE.sub(_unquote, quoted[1])
+    else:
+        raw = raw.split(b"\t")[0]  # git ends a path that has spaces with a tab
+    if raw == b"/dev/null":
+        return None
+    return raw.removeprefix(prefix).decode("utf-8", errors="replace") or None
+
+
+def _new_path_of_git_line(rest):
+    """The second path of "diff --git <old> <new>"."""
+    if rest.startswith(b'"'):
+        first = _QUOTED.match(rest)
+        return _path(rest[first.end() + 1:], b"b/") if first else None
+    if rest.endswith(b'"'):
+        return _path(rest[rest.find(b' "') + 1:], b"b/")
+    # Unquoted paths may hold spaces. Unless renamed, both are the same.
+    same = rest[2:2 + (len(rest) - 5) // 2]
+    if rest == b"a/" + same + b" b/" + same:
+        return _path(same)
+    _, found, new = rest.rpartition(b" b/")
+    return _path(new) if found else None
+
+
+def file_name(header):
+    """The path, in the new version, of the file whose diff starts with these
+    bytes, or None if it cannot be told."""
+    lines = header.split(b"\n")[:-1]  # the last piece is empty or cut off
+    if not lines or not lines[0].startswith(_FILE_START):
+        return None
+    found = {}
+    for line in lines[1:]:
+        # What follows is the file's content, which may look like anything.
+        if line.startswith((b"@@", b"GIT binary patch", b"Binary files ")):
+            break
+        for start, prefix in ((b"rename to ", b""), (b"copy to ", b""),
+                              (b"+++ ", b"b/"), (b"--- ", b"a/")):
+            if line.startswith(start):
+                found[start] = _path(line[len(start):], prefix)
+    return (found.get(b"rename to ") or found.get(b"copy to ") or found.get(b"+++ ")
+            or found.get(b"--- ") or _new_path_of_git_line(lines[0][len(_FILE_START):]))
 
 
 def bearer_auth(token):
@@ -198,6 +280,8 @@ def fetch_diff(repo, pr_number, token, *, base_url=API_URL, cap=MAX_DIFF_BYTES,
         truncated=collector.omitted > 0,
         files=collector.files,
         omitted_files=collector.omitted,
+        omitted_names=tuple(collector.omitted_names),
+        unread=not complete,
     )
 
 
