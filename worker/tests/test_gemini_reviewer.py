@@ -7,7 +7,6 @@ import time
 from functools import partial
 
 import pytest
-import requests
 
 import gemini_reviewer
 import handler
@@ -80,8 +79,8 @@ def test_a_review_is_one_request_with_the_key_in_a_header_only(no_sleep):
     assert review.findings[0].file == "a.py" and review.findings[0].line == 3
 
 
-def test_the_default_model_is_the_documented_stable_flash_model():
-    assert DEFAULT_MODEL == "gemini-3.8-flash"
+def test_the_default_model_is_the_one_that_answered_in_the_trial():
+    assert DEFAULT_MODEL == "gemini-3.5-flash-lite"
 
 
 @pytest.mark.parametrize("model, thinking", [

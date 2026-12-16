@@ -10,6 +10,7 @@ second reclaim idle time.
 import logging
 import os
 import time
+from dataclasses import replace
 
 from comment_poster import find_posted_comment, is_dry_run, publish_review
 from diff_fetcher import API_URL, Diff, fetch_diff
@@ -66,12 +67,15 @@ def handle_job(job, *, reviewer, base_url=API_URL):
     review = reviewer.review(diff.text, ReviewMetadata(
         repo=job.repo, pr_number=job.pr_number, head_sha=job.head_sha,
         truncated=diff.truncated, sample=diff.sample, deadline=deadline))
+    # Named in the comment: only the fetcher knows them.
+    review = replace(review, omitted=diff.omitted_names, omitted_files=diff.omitted_files,
+                     unread=diff.unread)
     # The review may quote the diff, so only its shape is logged here.
     log.info(
         "review ready",
         extra={"repo": job.repo, "pr_number": job.pr_number, "reviewer": review.reviewer,
                "findings": len(review.findings), "truncated": review.truncated,
-               "sample": review.sample},
+               "sample": review.sample, "failed_files": len(review.failed)},
     )
     # Last, so that the job is acknowledged only once the comment is out.
     publish_review(job, review, base_url=base_url)

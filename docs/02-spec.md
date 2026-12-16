@@ -52,8 +52,8 @@ Stream entries have one field, "payload", holding JSON:
 
 1. Join consumer group "reviewers" on "reviews:jobs" (create it if missing) and read with XREADGROUP.
 2. Fetch the pull-request diff from the GitHub REST API using the token in GITHUB_TOKEN. If the diff is larger than 200 KB, keep whole files until the cap is reached and record in the review that it was truncated.
-3. Call the reviewer (see below) and validate the result against the review schema. If the result is not valid JSON for the schema, retry the call once.
-4. Post one summary comment on the pull request, or only log it when REVIEW_DRY_RUN is "true" (the default).
+3. Call the reviewer (see below) and validate the result against the review schema. If the result is not valid JSON for the schema, retry the call once. The Gemini reviewer may split the diff by file into several calls (ticket G-02); each has the one retry, all end by the job's deadline, and a failure of some of them yields a partial review that names the files not reviewed.
+4. Post one summary comment on the pull request, naming the reviewer and model and any files that were not reviewed, or only log it when REVIEW_DRY_RUN is "true" (the default).
 5. XACK the message only after the comment is posted or logged.
 6. On any failure, leave the message unacknowledged. A reclaim step (XAUTOCLAIM, idle over 60 seconds) redelivers it. After 3 delivery attempts the job is copied to the stream "reviews:dead" with the error text and then acknowledged.
 

@@ -50,10 +50,14 @@ class Reply:
 
 
 class MockGemini:
-    """Serves the queued replies in order, then `default`. Records each request
-    as (path, headers with lower-case names, decoded JSON body)."""
+    """Serves the queued replies in order, then `default`; or, if `route` is set,
+    whatever route(body) returns. Records each request as (path, headers with
+    lower-case names, decoded JSON body), and the most requests open at once."""
 
-    def __init__(self, *replies):
+    def __init__(self, *replies, route=None):
+        self.route = route
+        self.open = self.most_open = 0
+        self._lock = threading.Lock()
         self.replies = list(replies)
         self.default = Reply()
         self.requests = []
@@ -70,9 +74,20 @@ class MockGemini:
                 headers = {name.lower(): value for name, value in self.headers.items()}
                 sent = self.rfile.read(int(headers["content-length"]))
                 mock.requests.append((self.path, headers, json.loads(sent)))
-                reply = mock.replies.pop(0) if mock.replies else mock.default
+                if mock.route:
+                    reply = mock.route(json.loads(sent))
+                else:
+                    reply = mock.replies.pop(0) if mock.replies else mock.default
                 self.close_connection = True
-                if mock._closing.wait(reply.delay):
+                with mock._lock:
+                    mock.open += 1
+                    mock.most_open = max(mock.most_open, mock.open)
+                closing = mock._closing.wait(reply.delay)
+                # Counted as closed before the answer, so that the next request
+                # of the same client cannot overlap with this one in the count.
+                with mock._lock:
+                    mock.open -= 1
+                if closing:
                     return
                 body = reply.body if isinstance(reply.body, bytes) \
                     else json.dumps(reply.body).encode()
