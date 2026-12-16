@@ -271,7 +271,7 @@ Everything runs locally with Docker Compose in Milestone 1. Both services write 
 
 ## Reviewer providers
 
-`REVIEW_PROVIDER` picks the reviewer. Every reviewer returns the same review and goes through the same schema check, repair retry, 45 second job deadline and comment format. The comment says who reviewed: `Review by Claude (<model>)`, `Review by Gemini (<model>)` or `Review by stub`.
+`REVIEW_PROVIDER` picks the reviewer. Every reviewer returns the same review and goes through the same schema check, repair retry, 40 second job deadline and comment format. The comment says who reviewed: `Review by Claude (<model>)`, `Review by Gemini (<model>)` or `Review by stub`.
 
 | `REVIEW_PROVIDER` | Reviewer | Needs |
 |---|---|---|
@@ -366,7 +366,7 @@ These are known and not fixed in Milestone 1. Details are in [docs/PROGRESS.md](
 
 **Reviews**
 
-- A job has 45 seconds to fetch the diff and get the review. **A large diff may need longer with Claude**, and then fails 3 times and is dead-lettered; with Gemini, the calls that did not finish are named in a partial comment. Real latency has hardly been measured. Posting can take about 10 seconds more (longer if DNS or GitHub's response headers are very slow), and a slow Redis another 5 for the acknowledgement, so the worst case is about at the 60 second reclaim time, not safely under it.
+- A job has 40 seconds to fetch the diff and get the review. **A large diff may need longer with Claude**, and then fails 3 times and is dead-lettered; with Gemini, the calls that did not finish are named in a partial comment. Real latency has hardly been measured. Posting can take about 10 seconds more (longer if DNS or GitHub's response headers are very slow), and a slow Redis another 5 for the acknowledgement, so the bounded worst case is about 57.5 seconds, under the 60 second reclaim time.
 - **Gemini reviews a larger diff in up to 8 separate calls.** A bug that needs two files to be seen can be missed, a finding repeated in different words appears twice, and the summary is the calls' summaries, each cut short. A large pull request can use up a free tier's per-minute request limit. A partial review (a 429, a 503, a timeout) is posted as it is and **not retried**. Review quality has not been measured again since this change.
 - Rate limits that outlast the 3 attempts (about two minutes) dead-letter the job. Each attempt reviews again, and a review that could not be posted is not kept.
 - Diffs are cut to 200 KB by leaving out whole files; the comment names them (up to 30, then "and N more"; beyond 10 MiB of diff the rest is not read, and the comment says so). GitHub may refuse very large diffs altogether, and the job is then dead-lettered.

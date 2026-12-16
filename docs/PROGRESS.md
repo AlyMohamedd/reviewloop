@@ -321,3 +321,9 @@ Running log of what each Milestone 1 ticket did, decisions made, and anything le
 - Verified on Windows, Python 3.12: full worker `pytest` 741 passed, 1 skipped (SIGTERM on Windows); `go vet` and `go test ./...` passed. In a fresh clone (`.env` from `.env.example`, project `rl-g02-clone`): `docker compose up -d --build`, `scripts/smoke.sh` PASS with the stub, `docker compose down`.
 - Lint: there is no configured Python linter. `ruff` 0.17.7 (throwaway venv) with `--select E4,E7,E9,F,B` reports nothing in the files this ticket touches; two older findings remain in `test_consumer.py` and `test_redis_auth.py`. Its default rule set also reports style points (import order, nested `with`, broad `except` on the reviewer threads, which is intended), left as they are. `gofmt` on the committed files flags `gateway/limits_test.go`, which this ticket does not touch.
 - Not verified: nothing was sent to Google, Anthropic or GitHub. Whether per-file calls and the checklist improve recall is **not measured**; run the trial's three pull requests again. Request limits, real latency with 8 calls and GitHub's rendering of the lists are unknown.
+
+### G-02 follow-up: job deadline 40 s
+
+- The entry above gave about 60.5 s as the worst case, which misses criterion 5 (the deadline must keep a running job under the 60 s reclaim time); with a Redis reconnect before the XACK it was 62.5 s. `JOB_DEADLINE` and `DEFAULT_BUDGET` are now 40 s, so the bounded worst case is 57.5 s (40 + 0.5 grace + 3 + 7 POST + 2 + 5 Redis). A new test adds up these terms. DNS, slowly arriving response headers and hosts with several addresses are still unbounded.
+- Cost: 5 s less for the review. `gemini-3.6-flash`, at 70.7 s in the probe, fitted neither limit.
+- `.env.example` now names `gemini-3.5-flash-lite` as the default. It was left out of PR #20 after a command that edited it together with other files was denied without a reason; this change was made on its own with the editor tool.

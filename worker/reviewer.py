@@ -33,7 +33,7 @@ API_URL = "https://api.anthropic.com"
 
 # Seconds. A review, with its repair call, ends by the deadline in the metadata,
 # or after DEFAULT_BUDGET if there is none.
-DEFAULT_BUDGET = 45
+DEFAULT_BUDGET = 40
 MIN_CALL_SECONDS = 5  # no call is started with less than this left
 CONNECT_TIMEOUT = 5
 

@@ -327,7 +327,7 @@ def test_a_slow_lookup_is_bounded_by_its_budget(live):
 
 
 def test_the_lookup_fits_inside_the_review_time():
-    # It runs before the review, inside the job's 45 seconds, so the review
+    # It runs before the review, inside the job's 40 seconds, so the review
     # and the comment keep the timing of M1-09.
     worst = comment_poster.LOOKUP_BUDGET + comment_poster.LOOKUP_READ_TIMEOUT
     assert worst <= 10
