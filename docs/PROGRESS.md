@@ -340,3 +340,8 @@ Running log of what each Milestone 1 ticket did, decisions made, and anything le
 - Tests: new `tests/test_retry_partial.py` (fakes and a real Redis), run first before the code (13 of 15 failed). No existing test changed.
 - Not verified: nothing was sent to Google, Anthropic or GitHub, and no live trial was run.
 - Verified on Windows, Python 3.12: full worker `pytest` 757 passed, 1 skipped (SIGTERM on Windows); `go vet` and `go test ./...` passed. In a fresh clone (`.env` from `.env.example`, project `rl-g03-smoke1`): `docker compose up -d --build`, `scripts/smoke.sh` PASS with the stub, `docker compose down`.
+
+### D-01: README demo
+
+- Added the trial results and one posted comment to the README, and corrected the "never run against real services" statements. Numbers are one run per pull request, scored by hand.
+- Observed in the live run: a new head commit got a second comment (the older stays); reopening the same head posted nothing. One comment per head commit is H-05's design; "one comment per PR" would need a ticket to update the earlier comment.

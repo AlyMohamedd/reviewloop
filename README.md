@@ -429,7 +429,7 @@ These are known and not fixed in Milestone 1. Details are in [docs/PROGRESS.md](
 
 **Not verified**
 
-- Anything against real GitHub, the real Anthropic API or the real Gemini API, including review quality. The Gemini reviewer was written from Google's documentation and tested only against a local mock server.
+- Anything against the real Anthropic API. Gemini and GitHub have only had the short trial in [Demo](#demo): one repository, one model, one run per pull request.
 - A native Linux Docker engine, latency under concurrent load, and Docker restarting a crashed worker.
 
 ## How this project is built
