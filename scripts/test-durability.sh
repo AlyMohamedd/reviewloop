@@ -1,27 +1,36 @@
 #!/usr/bin/env bash
-# Test for ticket H-02: what Redis holds survives "docker compose down" followed
-# by "up", and the death of the Redis process.
+# Test for tickets H-02 and G-06: what Redis and Postgres hold survives "docker
+# compose down" followed by "up", and the death of either server.
 #
 #   cp .env.example .env
 #   bash scripts/test-durability.sh
 #
-# Done when: a job queued while the worker is stopped survives down and up, and
-# is then processed. Takes a few minutes, as it waits for the 60 second reclaim.
+# Done when: a job queued while the worker is stopped survives down and up and is
+# then processed, and its record survives down, up and a killed Postgres. Takes a
+# few minutes, as it waits for the 60 second reclaim.
 #
 # It runs in a new compose project of its own, from docker-compose.yml alone, and
-# at the end removes that project with its volume. No other project or volume is
+# at the end removes that project with its volumes. No other project or volume is
 # touched. Stop any running stack first: the ports are the same. It sends signed
 # webhooks for a made-up pull request, so like smoke.sh it refuses to run unless
-# the worker is in dry run with no GITHUB_TOKEN and no ANTHROPIC_API_KEY or GEMINI_API_KEY, and no model provider chosen.
+# the worker is in dry run with no GITHUB_TOKEN and no ANTHROPIC_API_KEY or
+# GEMINI_API_KEY, and no model provider chosen.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-project="rl-durability-test-$(date +%s)-$$-$RANDOM"
+# Always a new name, whatever COMPOSE_PROJECT_NAME says, and given to every
+# compose command.
+project="rl-g06-$(date +%s)-$$-$RANDOM"
 export COMPOSE_PROJECT_NAME=$project
 # This file alone: no override file may point the test at another volume.
 export COMPOSE_FILE=docker-compose.yml
-export REDIS_URL=redis://redis:6379/0 # the compose Redis, whatever .env says
+# The compose Redis and Postgres, whatever .env says.
+export REDIS_URL=redis://redis:6379/0
+export POSTGRES_HOST=postgres POSTGRES_PORT=5432
+export POSTGRES_USER=reviewloop POSTGRES_DB=reviewloop
 unset COMPOSE_PROFILES
+
+compose() { docker compose -p "$project" "$@"; }
 
 gateway=http://127.0.0.1:8080
 fixture=scripts/fixtures/pull_request.opened.json
@@ -33,36 +42,49 @@ fail() { echo "FAIL: $1" >&2; exit 1; }
 command -v docker >/dev/null 2>&1 || fail "docker is not installed or not on PATH"
 command -v curl >/dev/null 2>&1 || fail "curl is not installed or not on PATH"
 
-# The cleanup removes volumes, so everything under this name must be our own.
-existing=$(docker ps -aq --filter "label=com.docker.compose.project=$project") ||
+# The cleanup removes volumes, so everything under this name must be our own:
+# nothing with it may exist yet.
+filter="label=com.docker.compose.project=$project"
+existing=$(docker ps -aq --filter "$filter") ||
   fail "could not list containers. Is Docker running?"
-existing+=$(docker volume ls -q --filter "label=com.docker.compose.project=$project")
-[ -z "$existing" ] || fail "the compose project $project already exists"
-# Output captured, never printed: it includes the password.
-config=$(docker compose config) ||
-  fail "docker compose config failed (see above). Is REDIS_PASSWORD set in .env?"
-foreign=$(printf '%s\n' "$config" | tr -d '\r' | awk -v own="${project}_" '
-  /^[^ ]/ { in_volumes = ($0 == "volumes:"); next }
-  in_volumes && $1 == "name:" && index($2, own) != 1 { print $2 }
-  in_volumes && $1 == "external:" { print "(external)" }')
+existing+=$(docker volume ls -q --filter "$filter") || fail "could not list volumes"
+existing+=$(docker volume ls -q --filter "name=$project") || fail "could not list volumes"
+existing+=$(docker network ls -q --filter "$filter") || fail "could not list networks"
+existing+=$(docker images -q --filter "$filter") || fail "could not list images"
+[ -z "$existing" ] ||
+  fail "refusing to run: the compose project $project already exists, and this run did not create it"
+
+# "down -v" also removes a volume the file gives a fixed name, so each volume must
+# be a bare key. The file is read as text: the resolved configuration would hold
+# the passwords.
+foreign=$(tr -d '\r' <docker-compose.yml | awk '
+  /^(include|name):/ || /^[ ]+(extends|container_name):/ { print }
+  /^[^ #]/ { in_volumes = /^volumes:[ \t]*$/; if (/^volumes:/ && !in_volumes) print; next }
+  in_volumes && !/^[ \t]*(#.*)?$/ && !/^  [A-Za-z0-9_.-]+:[ \t]*$/ { print }')
 [ -z "$foreign" ] ||
-  fail "docker-compose.yml uses a volume that is not this test project's own: $foreign"
-unset config
+  fail "refusing to run: docker-compose.yml may use something that is not this test project's own: $foreign"
+
+# The stack publishes these. Something already there is another stack.
+for port in 6379 5432 8080 8081 3000; do
+  if (exec 3<>"/dev/tcp/127.0.0.1/$port") 2>/dev/null; then
+    fail "port $port is in use. Stop whatever is listening on it first"
+  fi
+done
 
 cleanup() {
   local status=$?
   if [ "$status" -ne 0 ]; then
     echo "--- last log lines ---" >&2
-    docker compose logs --no-color --tail 30 >&2 || true
+    compose logs --no-color --tail 30 >&2 || true
   fi
   # -v only ever applies to the project this run created.
-  docker compose down -v --rmi local >/dev/null 2>&1 ||
+  compose down -v --rmi local >/dev/null 2>&1 ||
     echo "warning: could not remove the test project $project" >&2
 }
 trap cleanup EXIT
 
 echo "== compose project $project =="
-docker compose build >/dev/null 2>&1 || fail "docker compose build failed"
+compose build >/dev/null 2>&1 || fail "docker compose build failed"
 
 echo "== the worker must be in dry run without credentials =="
 # Checked in a worker container, with the worker's own idea of dry run, before
@@ -80,7 +102,7 @@ if provider in ("claude", "gemini"):
     print("has REVIEW_PROVIDER=" + provider)
 print("checked")
 '
-result=$(docker compose run --rm --no-deps -T worker python -c "$check" 2>/dev/null | tr -d '\r') ||
+result=$(compose run --rm --no-deps -T worker python -c "$check" 2>/dev/null | tr -d '\r') ||
   fail "could not check the worker's configuration"
 if [ "$result" != checked ]; then
   problems=$(printf '%s\n' "$result" | grep -v '^checked$' | tr '\n' ';')
@@ -88,9 +110,15 @@ if [ "$result" != checked ]; then
 fi
 echo "ok"
 
-redis() { docker compose exec -T redis redis-cli "$@" | tr -d '\r'; }
+redis() { compose exec -T redis redis-cli "$@" | tr -d '\r'; }
 
-worker_logs() { docker compose logs --no-color --no-log-prefix worker; }
+# Over the container's own socket, which asks for no password.
+sql() {
+  compose exec -T postgres psql -U reviewloop -d reviewloop -At -v ON_ERROR_STOP=1 -c "$1" |
+    tr -d '\r'
+}
+
+worker_logs() { compose logs --no-color --no-log-prefix worker; }
 
 # wait_until SECONDS DESCRIPTION COMMAND...
 wait_until() {
@@ -108,17 +136,44 @@ gateway_ready() {
 
 group_exists() { [[ $(redis XINFO GROUPS reviews:jobs 2>/dev/null) == *reviewers* ]]; }
 
+# --wait: until every health check passes, so that Postgres has finished creating
+# its database before anything here takes it down.
 up() {
-  docker compose up -d >/dev/null 2>&1 || fail "docker compose up failed. Is another stack using the ports?"
+  compose up -d --wait --wait-timeout 180 >/dev/null 2>&1 || fail "docker compose up failed"
   wait_until 60 "the gateway to be ready" gateway_ready
 }
 
-stop_worker() { docker compose stop worker >/dev/null 2>&1 || fail "could not stop the worker"; }
+stop_worker() { compose stop worker >/dev/null 2>&1 || fail "could not stop the worker"; }
+
+# down_and_up: remove the containers, keep the volumes, start again.
+down_and_up() {
+  compose down >/dev/null 2>&1 || fail "docker compose down failed"
+  [ -z "$(compose ps -aq)" ] || fail "containers remain after down"
+  up
+}
+
+# recorded DELIVERY_ID: Postgres holds it as completed, with its review.
+recorded() {
+  [ "$(sql "SELECT count(*) FROM jobs j JOIN reviews r ON r.job_id = j.id
+            WHERE j.delivery_id = '$1' AND j.status = 'completed'")" = 1 ]
+}
+
+# Every stored row, to compare before and after.
+records() {
+  sql "SELECT * FROM schema_migrations ORDER BY version"
+  sql "SELECT * FROM jobs ORDER BY id"
+  sql "SELECT * FROM reviews ORDER BY id"
+  sql "SELECT * FROM findings ORDER BY review_id, position"
+}
+
+not_written() {
+  worker_logs | grep -F '"msg": "record not written' | grep -qF "\"delivery_id\": \"$1\""
+}
 
 up
 wait_until 60 "the worker to create the consumer group" group_exists
 
-secret=$(docker compose exec -T gateway printenv WEBHOOK_SECRET) || secret=
+secret=$(compose exec -T gateway printenv WEBHOOK_SECRET) || secret=
 [ -n "$secret" ] || fail "WEBHOOK_SECRET is empty in the gateway. Set it in .env (see .env.example)"
 key_hex=$(printf '%s' "$secret" | od -An -v -tx1 | tr -d ' \r\n')
 if openssl version >/dev/null 2>&1; then
@@ -207,9 +262,7 @@ count_reviews "$queued_id"
 [ "$reviews" -eq 0 ] || fail "the job was processed while the worker was stopped"
 
 echo "== docker compose down, then up =="
-docker compose down >/dev/null 2>&1 || fail "docker compose down failed"
-[ -z "$(docker compose ps -aq)" ] || fail "containers remain after down"
-up
+down_and_up
 
 echo "== the jobs, dedupe keys and dead letter are still there =="
 [ "$(redis XRANGE reviews:jobs - +)" = "$jobs_before" ] || fail "the job stream changed across down and up"
@@ -239,10 +292,19 @@ done
 [ "$(attempt "$queued_id")" = 1 ] || fail "expected the queued job to complete on attempt 1"
 echo "ok: each job was processed once"
 
+echo "== the records survive docker compose down, then up =="
+wait_until 30 "the record of $queued_id" recorded "$queued_id"
+wait_until 30 "the record of $pending_id" recorded "$pending_id"
+[ "$(sql 'SELECT count(*) FROM findings')" -ge 2 ] || fail "no findings were recorded"
+records_before=$(records)
+down_and_up
+[ "$(records)" = "$records_before" ] || fail "the records changed across down and up"
+echo "ok"
+
 echo "== docker compose kill redis, right after a job is queued =="
 stop_worker
 send "$killed_id" 202 queued
-docker compose kill redis >/dev/null 2>&1 || fail "docker compose kill redis failed"
+compose kill redis >/dev/null 2>&1 || fail "docker compose kill redis failed"
 jobs_ids="$pending_id $queued_id $killed_id"
 up
 jobs_after=$(redis XRANGE reviews:jobs - +)
@@ -257,20 +319,64 @@ wait_until 15 "nothing to stay pending" nothing_pending
 sleep 3
 count_reviews "$killed_id"
 [ "$reviews" -eq 1 ] || fail "expected one review for $killed_id, found $reviews"
-# The worker container has only been restarted since, so its log still counts.
+# The worker container is new since these two were reviewed, and has only been
+# restarted since, so its log holds any second review.
 for id in "$pending_id" "$queued_id"; do
   count_reviews "$id"
-  [ "$reviews" -le 1 ] || fail "$id was processed again after redis was killed"
+  [ "$reviews" -eq 0 ] || fail "$id was processed again"
 done
 [ "$(redis XLEN reviews:jobs)" = 3 ] || fail "expected exactly three jobs"
 echo "ok"
 
-echo "== redis persistence settings =="
-[ "$(redis CONFIG GET appendonly | tail -n 1)" = yes ] || fail "appendonly is not on"
-[ "$(redis CONFIG GET appendfsync | tail -n 1)" = everysec ] || fail "appendfsync is not everysec"
-id=$(docker compose ps -q redis | tr -d '\r')
-mounts=$(docker inspect -f '{{range .Mounts}}{{.Type}} {{.Name}} {{.Destination}};{{end}}' "$id" | tr -d '\r')
-[ "$mounts" = "volume ${project}_redis-data /data;" ] || fail "redis mounts: $mounts"
+echo "== docker compose kill postgres, right after a job is recorded =="
+saved_id=$run-saved
+offline_id=$run-offline
+after_id=$run-after
+wait_until 30 "the record of $killed_id" recorded "$killed_id"
+send "$saved_id" 202 queued
+wait_until 60 "the record of $saved_id" recorded "$saved_id"
+compose kill postgres >/dev/null 2>&1 || fail "docker compose kill postgres failed"
+[ -z "$(compose ps -q --status running postgres)" ] || fail "postgres is still running"
+
+echo "== a job is still processed while Postgres is down; its record is lost =="
+send "$offline_id" 202 queued
+wait_until 60 "the review of $offline_id" reviewed "$offline_id"
+wait_until 15 "nothing to stay pending" nothing_pending
+wait_until 30 "the warning that $offline_id was not recorded" not_written "$offline_id"
 echo "ok"
 
-echo "PASS: queued and pending jobs, dedupe keys and dead letters survived down/up and a killed redis"
+up
+records_after=$(records)
+for id in "$pending_id" "$queued_id" "$killed_id" "$saved_id"; do
+  recorded "$id" || fail "the record of $id was lost when postgres was killed"
+done
+# The rows stored before are there, unchanged.
+while IFS= read -r line; do
+  [[ $records_after == *"$line"* ]] || fail "a stored row changed when postgres was killed"
+done <<<"$records_before"
+[ "$(sql "SELECT count(*) FROM jobs")" = 4 ] || fail "expected exactly four recorded jobs"
+# The running worker records again, without a restart.
+send "$after_id" 202 queued
+wait_until 60 "the record of $after_id" recorded "$after_id"
+echo "ok"
+
+# mount_of SERVICE: its mounts, as "type name destination;".
+mount_of() {
+  local id
+  id=$(compose ps -q "$1" | tr -d '\r')
+  docker inspect -f '{{range .Mounts}}{{.Type}} {{.Name}} {{.Destination}};{{end}}' "$id" | tr -d '\r'
+}
+
+echo "== persistence settings =="
+[ "$(redis CONFIG GET appendonly | tail -n 1)" = yes ] || fail "appendonly is not on"
+[ "$(redis CONFIG GET appendfsync | tail -n 1)" = everysec ] || fail "appendfsync is not everysec"
+mounts=$(mount_of redis)
+[ "$mounts" = "volume ${project}_redis-data /data;" ] || fail "redis mounts: $mounts"
+[ "$(sql 'SHOW fsync')" = on ] || fail "fsync is not on"
+[ "$(sql 'SHOW synchronous_commit')" = on ] || fail "synchronous_commit is not on"
+mounts=$(mount_of postgres)
+[ "$mounts" = "volume ${project}_postgres-data /var/lib/postgresql/data;" ] ||
+  fail "postgres mounts: $mounts"
+echo "ok"
+
+echo "PASS: queued and pending jobs, dedupe keys and dead letters and records survived down/up, a killed redis and a killed postgres"
