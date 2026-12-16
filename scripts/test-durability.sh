@@ -295,7 +295,12 @@ echo "ok: each job was processed once"
 echo "== the records survive docker compose down, then up =="
 wait_until 30 "the record of $queued_id" recorded "$queued_id"
 wait_until 30 "the record of $pending_id" recorded "$pending_id"
-[ "$(sql 'SELECT count(*) FROM findings')" -ge 2 ] || fail "no findings were recorded"
+# The stub reviewer finds nothing, so a row per review is added by hand to see
+# that findings are kept too.
+sql "INSERT INTO findings (review_id, position, file, line, severity, comment)
+     SELECT id, 0, 'durability-test.py', 1, 'info', 'durability test finding'
+     FROM reviews" >/dev/null || fail "could not add test findings"
+[ "$(sql 'SELECT count(*) FROM findings')" = 2 ] || fail "expected two findings"
 records_before=$(records)
 down_and_up
 [ "$(records)" = "$records_before" ] || fail "the records changed across down and up"
