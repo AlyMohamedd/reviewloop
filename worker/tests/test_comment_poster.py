@@ -359,3 +359,15 @@ def test_a_network_error_fails_without_details():
 def test_the_timeouts_fit_the_time_left_for_a_job():
     worst = comment_poster.CONNECT_TIMEOUT + comment_poster.READ_TIMEOUT
     assert JOB_DEADLINE + worst <= CLAIM_IDLE_MS / 1000 - 5
+
+
+def test_every_bounded_step_of_a_job_ends_before_it_can_be_reclaimed():
+    import gemini_reviewer
+    from consumer import connect
+
+    redis = connect("redis://localhost:6379/0").connection_pool.connection_kwargs
+    worst = (JOB_DEADLINE + gemini_reviewer._COLLECT_GRACE
+             + comment_poster.CONNECT_TIMEOUT + comment_poster.READ_TIMEOUT
+             # the acknowledgement, if Redis has to reconnect first
+             + redis["socket_connect_timeout"] + redis["socket_timeout"])
+    assert worst < CLAIM_IDLE_MS / 1000 - 2

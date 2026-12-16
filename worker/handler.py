@@ -20,7 +20,7 @@ from sample_diff import SAMPLE_DIFF
 # Seconds from the start of a job by which the review, including the diff fetch
 # and any repair call, must be done. What is left of the 60 second reclaim idle
 # time is for posting the comment and acknowledging.
-JOB_DEADLINE = 45
+JOB_DEADLINE = 40
 
 log = logging.getLogger("worker")
 

@@ -42,14 +42,14 @@ MAX_LISTED_FILES = 30
 MAX_LIST_BYTES = 8_000
 _WRAP_WIDTH = 90
 
-# Seconds. A review is done at most 45 seconds into a job, so these keep the POST
+# Seconds. A review is done at most 40 seconds into a job, so these keep the POST
 # and the acknowledgement inside the 60 second reclaim idle time.
 CONNECT_TIMEOUT = 3
 READ_TIMEOUT = 7
 
 # Finding an earlier comment. The lookup runs before the review, inside the job's
-# 45 seconds (it only shortens the time the review has), so it adds nothing to the
-# 55 seconds that end with the POST. It is not retried: a failure fails the job.
+# 40 seconds (it only shortens the time the review has), so it adds nothing to the
+# 50 seconds that end with the POST. It is not retried: a failure fails the job.
 LOOKUP_BUDGET = 6  # seconds for /user and all pages together, checked between reads
 LOOKUP_CONNECT_TIMEOUT = 2
 LOOKUP_READ_TIMEOUT = 3
