@@ -143,11 +143,12 @@ Acceptance criteria:
 
 # Provider tickets
 
-Work on which model reviews the diff. Like the hardening tickets, these do not change the comment format, and `REVIEW_DRY_RUN` stays `true` by default.
+Work on which model reviews the diff. `REVIEW_DRY_RUN` stays `true` by default. G-01 did not change the comment format; G-02 does.
 
 | ID | Ticket | Depends on |
 |---|---|---|
 | G-01 | Worker: Gemini reviewer | H-05 |
+| G-02 | Worker: review quality and an honest comment | G-01 |
 
 ### G-01 Gemini reviewer
 Add a Gemini reviewer next to the stub and Claude reviewers so ReviewLoop can run on a free Google Gemini API key.
@@ -162,3 +163,15 @@ Acceptance criteria:
 8. REVIEW_DRY_RUN stays "true" by default; the Claude and stub behaviour, the prompt's treatment of the diff as untrusted data and the comment format do not change.
 
 - Done when: the worker tests pass with the Gemini API mocked, and `scripts/smoke.sh` passes on a fresh clone with the stub.
+
+### G-02 Review quality and an honest comment
+Fix what the first dry-run trial found: the comment named the wrong reviewer, a truncated review did not say which files were skipped, and logic bugs were missed on a larger change.
+Acceptance criteria:
+1. The posted comment names the real reviewer and model ("Review by Gemini (gemini-3.5-flash-lite)", "Review by Claude (<model>)", "Review by stub"). Nothing is hard-coded to Claude.
+2. When the diff is truncated by the 200 KB cap, the comment lists the names of the files that were not reviewed.
+3. The default Gemini model is gemini-3.5-flash-lite; GEMINI_MODEL still overrides it. .env.example and the README say so.
+4. The Gemini reviewer reviews per file, or small groups of files under a size limit, in separate calls, at most 3 in flight, and merges the findings into the one comment. The review prompt has an explicit checklist (injection; unsafe deserialization or eval; authentication and authorization; secrets or passwords in logs; path traversal; arithmetic and off-by-one logic errors; inverted conditions; missing error handling; resource leaks) and asks for every issue found, not only the top few.
+5. One comment per pull request; REVIEW_DRY_RUN defaults to true; the job deadline stays below the 60 s reclaim idle time; a failed call for one file does not lose the findings of the others, and the comment names the files that failed.
+6. Tests cover each of the above, including the deadline, partial failure and the list of skipped files. pytest, the Go tests, lint and CI pass.
+
+- Done when: the worker and gateway tests pass with the APIs faked, CI is green, and `scripts/smoke.sh` passes on a fresh clone with the stub.
