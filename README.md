@@ -2,11 +2,11 @@
 
 [![CI](https://github.com/AlyMohamedd/reviewloop/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/AlyMohamedd/reviewloop/actions/workflows/ci.yml)
 
-An AI pull-request review service. It receives GitHub pull-request webhooks, queues the work, has Claude review each diff, and posts the review back to the pull request.
+An AI pull-request review service. It receives GitHub pull-request webhooks, queues the work, has Claude review each diff, and posts the review back to the pull request. It records each job and review in PostgreSQL and shows them on a local [dashboard](#dashboard).
 
-**Status:** Milestone 1 complete. The path has been run with real GitHub webhooks, the GitHub API and Gemini on a test repository ([results](#demo)). The Claude reviewer is **only tested against mocks and has never been run against the real API**.
+**Status:** Milestone 1 complete. Milestone 2 (records, read-only API, dashboard) is complete except the GitHub App and GitHub login, which [need the owner](docs/07-github-app-todo.md). The review path has been run with real GitHub webhooks, the GitHub API and Gemini on a test repository ([results](#demo)). The Claude reviewer is **only tested against mocks and has never been run against the real API**. The dashboard has only been tried in Chrome with the stub review.
 
-Contents: [Quick start](#quick-start) · [Redis password](#redis-password) · [Data and durability](#data-and-durability) · [Demo](#demo) · [Tests](#tests) · [Architecture](#architecture) · [Design decisions](#design-decisions) · [Providers](#reviewer-providers) · [Real GitHub](#connecting-a-real-github-repository) · [Dead letters](#dead-letters) · [Known limitations](#known-limitations)
+Contents: [Quick start](#quick-start) · [Upgrading](#upgrading-from-milestone-1) · [Dashboard](#dashboard) · [Redis password](#redis-password) · [Data and durability](#data-and-durability) · [Demo](#demo) · [Tests](#tests) · [Architecture](#architecture) · [Design decisions](#design-decisions) · [Providers](#reviewer-providers) · [Real GitHub](#connecting-a-real-github-repository) · [Dead letters](#dead-letters) · [Known limitations](#known-limitations)
 
 ## Quick start
 
@@ -20,8 +20,17 @@ No GitHub account, API key or cloud service is needed.
 | Smoke test and demo | bash and curl; openssl or Python 3 (the demo needs openssl) |
 | Gateway tests | Go 1.26 or newer (see `gateway/go.mod`) and Docker |
 | Worker tests | Python 3.12 and Docker |
+| Dashboard tests | Node.js 18, 20, or 22 or newer, and npm |
 
-Ports 8080, 6379 and 5432 must be free. Compose publishes all three on **127.0.0.1 only**, so other machines cannot connect to them, and Redis requires a [password](#redis-password).
+Compose publishes these ports on **127.0.0.1 only**, and all must be free. Redis and PostgreSQL require passwords.
+
+| Port | Service |
+|---|---|
+| 8080 | gateway (webhooks) |
+| 6379 | redis |
+| 5432 | postgres |
+| 8081 | api (read-only) |
+| 3000 | dashboard |
 
 Commands are for **Git Bash on Windows**. On Linux they are the same unless noted; macOS has not been tried. [PowerShell](#powershell) differences are listed below.
 
@@ -34,7 +43,7 @@ cp .env.example .env
 docker compose up -d --build
 ~~~
 
-The copied `.env` works as it is for local use (only the read-only API needs you to set a token first):
+If you already have a `.env`, do not copy over it: see [Upgrading](#upgrading-from-milestone-1). The copied `.env` works as it is for receiving and reviewing; the [dashboard](#dashboard) and API need you to set a token first.
 
 | Variable | Example value | Meaning |
 |---|---|---|
@@ -43,7 +52,7 @@ The copied `.env` works as it is for local use (only the read-only API needs you
 | `REDIS_PASSWORD` | `change-me-redis` | Required. See [Redis password](#redis-password) |
 | `POSTGRES_PASSWORD` | `change-me-postgres` | Required. See [Database](#database) |
 | `POSTGRES_HOST`, `_PORT`, `_USER`, `_DB` | empty | Empty: `postgres`, 5432, `reviewloop`, `reviewloop` |
-| `DASHBOARD_TOKEN` | `change-me-dashboard` | Token of the read-only API on 127.0.0.1:8081. **The placeholder is refused**: set your own to use the API. See [worker/README.md](worker/README.md#api) |
+| `DASHBOARD_TOKEN` | `change-me-dashboard` | Token of the read-only API and the dashboard. **Empty, or anything starting `change-me`, counts as no token**: every `/api` request is refused. See [Dashboard](#dashboard) |
 | `GITHUB_TOKEN` | empty | Needed to read real pull requests and to post comments |
 | `ANTHROPIC_API_KEY` | empty | Empty means the stub reviewer: no model is called |
 | `REVIEW_PROVIDER` | empty | `stub`, `claude` or `gemini`. Empty: Claude if `ANTHROPIC_API_KEY` is set, otherwise the stub. See [Reviewer providers](#reviewer-providers) |
@@ -59,10 +68,33 @@ Check the stack:
 docker compose ps
 curl -s http://127.0.0.1:8080/healthz   # {"status":"ok"}
 curl -s http://127.0.0.1:8080/readyz    # {"status":"ready"} when Redis answers
-docker compose logs -f gateway worker   # Ctrl+C stops following
+docker compose logs -f gateway worker   # Ctrl+C stops following; also: api, dashboard
 ~~~
 
 Right after `up`, the first `curl` may need a few seconds before the gateway answers.
+
+### Upgrading from Milestone 1
+
+**Add `POSTGRES_PASSWORD` to an existing `.env` first.** Until you do, every `docker compose` command in this folder, including `ps`, `logs` and `down`, fails with `required variable POSTGRES_PASSWORD is missing a value`.
+
+~~~
+POSTGRES_PASSWORD=<a password of your choice>
+DASHBOARD_TOKEN=<output of: openssl rand -hex 32>
+~~~
+
+`DASHBOARD_TOKEN` is optional; without it the stack runs and the dashboard cannot sign in. Then run `docker compose up -d --build`. Jobs processed before the upgrade are not added to the records.
+
+### Dashboard
+
+1. Set `DASHBOARD_TOKEN` in `.env` to a value of your own, for example the output of `openssl rand -hex 32`. Use plain ASCII letters and digits. An empty value, or one starting `change-me` (such as the placeholder in `.env.example`), counts as no token.
+2. Run `docker compose up -d` (with `--build` the first time).
+3. Open <http://127.0.0.1:3000> and enter the token.
+
+It shows totals, the jobs newest first (20 to a page) and, for each job, its status and error, the review summary and findings, and any failed or dropped files. It is read-only and does not refresh by itself: reload the page. The token is kept in the tab's `sessionStorage` until you sign out or close the tab; a refused token returns you to the sign-in form.
+
+A job appears once an attempt's outcome is decided, so queued and running jobs are not listed. To see a first record, run the [smoke test](#smoke-test). Its review is of the built-in sample diff, has no findings and is marked "not posted".
+
+The page reads the [API](worker/README.md#api), which can also be called directly on 127.0.0.1:8081 with `Authorization: Bearer <token>`.
 
 ### Redis password
 
@@ -82,7 +114,7 @@ Until you do, every `docker compose` command, including `ps`, `logs` and `down`,
 
 **`REDIS_URL`.** The gateway and worker use `REDIS_PASSWORD` as written, with no URL escaping, when the URL has no password. A password inside the URL (`redis://:password@host:6379/0`, percent-encoded) wins over `REDIS_PASSWORD`, so for the Compose Redis leave it out. Compose requires `REDIS_PASSWORD` even if `REDIS_URL` points at another server; put that server's password in the URL. Outside Compose `REDIS_PASSWORD` may be empty, for a Redis without a password.
 
-**Where it can be read.** It is kept in plain text in `.env`, and it is in the environment of all three containers (as `REDISCLI_AUTH` in Redis), so anyone who can use Docker on this machine can read it with `docker inspect` or `docker compose config`. It is not in the containers' commands or process arguments, and the services do not log it.
+**Where it can be read.** It is kept in plain text in `.env`, and it is in the environment of the Redis (as `REDISCLI_AUTH`), gateway and worker containers, so anyone who can use Docker on this machine can read it with `docker inspect` or `docker compose config`. It is not in the containers' commands or process arguments, and the services do not log it.
 
 Inside the Redis container `redis-cli` authenticates by itself. From the host, set `REDISCLI_AUTH` for your own client rather than passing the password with `-a`.
 
@@ -96,7 +128,9 @@ Compose also runs PostgreSQL on 127.0.0.1:5432, with its data in the named volum
 POSTGRES_PASSWORD=<a password of your choice>
 ~~~
 
-The quoting rules under [Redis password](#redis-password) apply. **Postgres reads the password only when it creates the volume.** Changing it in `.env` later does not change it in the database, and the worker is then refused. Change it in both places (`docker compose exec postgres psql -U reviewloop -c '\password'`, then `.env` and `docker compose up -d`), or erase the data with `docker compose down -v`, which erases Redis too. `POSTGRES_USER` and `POSTGRES_DB` likewise take effect only on a new volume. The password is in the environment of the containers, so anyone who can use Docker here can read it; it is not in their commands or process arguments.
+The quoting rules under [Redis password](#redis-password) apply. **Postgres reads the password only when it creates the volume.** Changing it in `.env` later does not change it in the database, and the worker is then refused. Change it in both places (`docker compose exec postgres psql -U reviewloop -c '\password'`, then `.env` and `docker compose up -d`), or erase the data with `docker compose down -v`, which erases Redis too. `POSTGRES_USER` and `POSTGRES_DB` likewise take effect only on a new volume. The password is in the environment of the `postgres`, `worker` and `api` containers, and of the `gateway`, which receives all of `.env`. Anyone who can use Docker here can read it; it is not in their commands or process arguments.
+
+The `api` service reads these records, and also applies the migrations at startup.
 
 ### Smoke test
 
@@ -122,19 +156,30 @@ It refuses to run if the worker is in live mode or has a token or API key. See [
 docker compose down
 ~~~
 
-This removes the containers and keeps the data: the queue, the dead letters and the dedupe keys are still there after the next `up`. To erase them as well, see [Data and durability](#data-and-durability).
+This removes the containers and keeps the data: the queue, the dead letters, the dedupe keys and the records are still there after the next `up`. To erase them as well, see [Data and durability](#data-and-durability).
 
 ### Data and durability
 
-Redis runs with an append-only file (`appendonly yes`, `appendfsync everysec`) in the named volume `redis-data`, mounted at `/data`. Compose names the volume after the project, which is the folder name by default, so a clone in `reviewloop` uses `reviewloop_redis-data`.
+Redis runs with an append-only file (`appendonly yes`, `appendfsync everysec`) in the named volume `redis-data`, mounted at `/data`. Compose names the volume after the project, which is the folder name by default, so a clone in `reviewloop` uses `reviewloop_redis-data`. PostgreSQL keeps the records in `reviewloop_postgres-data`.
 
-**What is kept.** Everything in Redis survives `docker compose down` then `up`, `docker compose restart redis`, a recreated container, and killing the Redis process (`docker compose kill redis`; start it again with `docker compose up -d`, as Redis has no restart policy): jobs that were queued, jobs that were taken but not finished (they are redelivered after 60 idle seconds, and their attempt count is kept), `reviews:dead`, and the dedupe keys with their remaining 24 hour expiry. While the stack is down, time still passes for the expiry. Jobs queued while the worker is stopped are processed when it starts. `bash scripts/test-durability.sh` checks all of this.
+The points below about what is kept and lost are about Redis, except where they name records.
+
+**What is kept.** Everything in Redis survives `docker compose down` then `up`, `docker compose restart redis`, a recreated container, and killing the Redis process (`docker compose kill redis`; start it again with `docker compose up -d`, as Redis has no restart policy): jobs that were queued, jobs that were taken but not finished (they are redelivered after 60 idle seconds, and their attempt count is kept), `reviews:dead`, and the dedupe keys with their remaining 24 hour expiry. While the stack is down, time still passes for the expiry. Jobs queued while the worker is stopped are processed when it starts. `bash scripts/test-durability.sh` checks the jobs, dedupe keys and dead letters across `down`/`up` and a killed Redis; it has not been run since PostgreSQL was added, and it does not check the records.
 
 **What can still be lost.**
 
 - **About the last second of writes** if the machine itself fails (power cut, a crash of the machine or of Docker Desktop's virtual machine, or the disk becoming unavailable), because the file is flushed to disk once a second. Redis can wait up to two seconds if the disk is slow. Killing only the Redis process loses nothing in practice. The loss can be a job whose webhook was answered 202, an acknowledgement (the job then runs again; in a live run it first looks for its own comment, so [a second one is unlikely](#known-limitations)), or a dedupe key (a redelivered webhook is then queued again). `appendfsync always` would close the gap, at a large cost in speed; it was not chosen. A job is never half written: the gateway writes its dedupe key and the job in one script.
 - Everything, if the volume is removed (below), if the project name changes (a different folder name or `COMPOSE_PROJECT_NAME` means a different, empty volume; the old one is still there), or if the disk is lost. This is a local development setup with no backup.
 - Redis refuses to start if the file is damaged in the middle (a damaged end is cut off). Then restore from a copy, or wipe it as below. This was not tried.
+
+**Records can be lost** even though the job itself succeeded, because they are written after the job's outcome is decided and nothing retries them:
+
+- the worker or machine stops between the acknowledgement and the write;
+- the database is down or hangs at that moment (also in the first seconds after `up`);
+- too many writes are waiting (more than 100 queued, or 3 abandoned ones still hanging), or the worker stops and cannot write them within 5 seconds;
+- the `postgres-data` volume is removed (`docker compose down -v`), the project name changes, or the disk is lost. There is no backup.
+
+A lost record is usually logged as a warning; a crash leaves none. Records are never deleted by the application.
 
 **Disk and memory.** Nothing is trimmed: finished jobs stay in `reviews:jobs` after the acknowledgement, and only the dedupe keys expire (after 24 hours). Measured with 10,000 finished jobs of the usual shape plus their dedupe keys: about 4 MB in the append-only file and about 3 to 4 MB of Redis memory, roughly 0.4 KB per job. The file is rewritten automatically once it has doubled (above 64 MB), but that only drops overwritten data, so it does not remove finished jobs. Redis loads the whole file into memory at every start. At a few hundred pull requests a day this is harmless for a long time; trimming is not implemented.
 
@@ -144,7 +189,7 @@ Redis runs with an append-only file (`appendonly yes`, `appendfsync everysec`) i
 docker compose down -v   # removes the containers, the network and the redis-data and postgres-data volumes
 ~~~
 
-This cannot be undone and discards the queue, the dead letters and the dedupe keys. It erases the database as well, and touches only this project's volumes. To keep the stack running, `docker compose exec -T redis redis-cli FLUSHALL` empties Redis instead (the worker recreates its group by itself).
+This cannot be undone and discards the queue, the dead letters, the dedupe keys and every record, and touches only this project's volumes. To keep the stack running, `docker compose exec -T redis redis-cli FLUSHALL` empties Redis instead (the worker recreates its group by itself).
 
 **Upgrading from the version with no volume.** The old Redis kept its data in an anonymous volume, which the new Compose file does not use, so **after the first `docker compose up -d` Redis is empty**: queued jobs, dead letters and dedupe keys from before are not carried over. The old volume is left behind, unused. Before upgrading, let the queue finish (`docker compose exec -T redis redis-cli XPENDING reviews:jobs reviewers` should show 0) and keep a copy of any dead letters you want: `docker compose exec -T redis redis-cli XRANGE reviews:dead - + > dead-letters.txt`. Leftover anonymous volumes show up in `docker volume ls` with a long hexadecimal name; check with `docker volume inspect` before removing any.
 
@@ -246,7 +291,7 @@ The fixture is hand-built to look like a GitHub delivery. It was not recorded fr
 
 ## Tests
 
-No test calls the real GitHub, Anthropic or Google API. Both suites need Docker running, because they test against a real Redis.
+No test calls the real GitHub, Anthropic or Google API. The gateway and worker suites need Docker running, because they test against a real Redis.
 
 ### Gateway (Go)
 
@@ -294,12 +339,24 @@ docker stop reviewloop-test-pg
 
 On Windows one test (SIGTERM to another process) is skipped.
 
+### Dashboard
+
+~~~bash
+cd dashboard
+npm ci
+npm test
+npm run build   # type check and production build
+cd ..
+~~~
+
+The component tests use a fake `fetch`; they do not call the API.
+
 ### Scripts and CI
 
-- `bash scripts/test-scaffold.sh` checks that the stack starts, that its ports are bound to 127.0.0.1 only, that Compose requires both passwords and that Redis refuses commands without one. It uses your `.env` (a throwaway password if there is none) and ends with `docker compose down`.
-- `bash scripts/test-smoke.sh` tests the smoke script against its own Compose project. Stop your stack first.
-- `bash scripts/test-durability.sh` checks that jobs, dedupe keys and dead letters survive `down`/`up` and a killed Redis. It takes about two and a half minutes. It builds and runs its own, newly named Compose project, refuses a live or tokened worker like the smoke test, and at the end removes that project and its volume (`down -v`). Your stack and volume are not touched, but stop the stack first: the ports are the same.
-- [CI](.github/workflows/ci.yml) builds, vets and tests the gateway and runs the worker tests on every push and pull request. It does not build the Docker images or run these scripts.
+- `bash scripts/test-scaffold.sh` checks that the stack starts, that its ports are bound to 127.0.0.1 only, that Compose requires both passwords and that Redis refuses commands without one. It does not test the database password, the API token or the dashboard page. It uses your `.env` (a throwaway password if there is none) and ends with `docker compose down`.
+- `bash scripts/test-smoke.sh` tests the smoke script against its own Compose project. Stop your stack first. It was last run when PostgreSQL was added (M2-01), before the records, API and dashboard. It leaves that project's volumes behind.
+- `bash scripts/test-durability.sh` checks that jobs, dedupe keys and dead letters survive `down`/`up` and a killed Redis. It takes about two and a half minutes. It builds and runs its own, newly named Compose project, refuses a live or tokened worker like the smoke test, and at the end removes that project and its volume (`down -v`). Your stack and volume are not touched, but stop the stack first: the ports are the same. **It has not been run since PostgreSQL was added.**
+- [CI](.github/workflows/ci.yml) runs on every push and pull request: it builds, vets and tests the gateway, runs the worker tests with Redis and PostgreSQL, and tests, type checks and builds the dashboard. It does not build the Docker images or run these scripts.
 
 ## Architecture
 
@@ -321,15 +378,26 @@ Worker (Python), one job at a time
   |  4. XACK, only if 1-3 succeeded
   |
   +-- third attempt fails --> reviews:dead (copy + XACK in one script)
+  |
+  |  after each attempt's outcome: write the record (separate thread)
+  v
+PostgreSQL :5432 (jobs, reviews, findings)
+  ^
+  |  read-only queries, bearer token
+API (Python) :8081
+  ^
+  |  /api forwarded
+Dashboard (React, served by nginx) :3000 <--- browser
 ~~~
 
 | Folder | What it is |
 |---|---|
 | [gateway/](gateway/README.md) | Webhook receiver in Go: signature check, filtering, deduplication, enqueue |
-| [worker/](worker/README.md) | Queue consumer in Python: diff, review, comment |
+| [worker/](worker/README.md) | Queue consumer in Python: diff, review, comment, records. Also the read-only API (`api.py`, the same image) |
+| [dashboard/](dashboard) | React and TypeScript page over the API |
 | [scripts/](scripts/README.md) | Smoke test and checks |
 
-Everything runs locally with Docker Compose in Milestone 1. Both services write JSON logs, and every log line about a job carries its `delivery_id`.
+Everything runs locally with Docker Compose. The gateway, worker and API write JSON logs, and every log line about a job carries its `delivery_id`.
 
 ## Design decisions
 
@@ -344,6 +412,8 @@ Everything runs locally with Docker Compose in Milestone 1. Both services write 
 - **Measured** on the compose stack (Windows, Docker Desktop, curl uploads of a 20 MiB body, each limited to 5 MB/s, 50 at once, no signature): without the limit (the code before this change) the gateway container went to over 1.0 GiB; with it, 6 uploads were admitted (and got 401), 44 were refused with 503, and the container stayed at 165 to 182 MiB (idle: 4 MiB), also after five bursts in a row. `/healthz` and `/readyz` answered 200 during the burst and a signed webhook was accepted (`scripts/smoke.sh` passed) afterwards.
 
 **Why acknowledge only after processing succeeds.** The worker sends `XACK` only after the diff was fetched, the review passed the schema and the comment was posted (or, in dry run, logged), or, in a live run, an earlier comment for the same head commit was found. A failure or a crash leaves the job pending, and it is claimed again once it has been idle for over 60 seconds. After 3 attempts it is copied to `reviews:dead` with the error and then acknowledged, which is the one case where a job that did not succeed is acknowledged. This is at-least-once processing: a job is not dropped because a worker died, but it can run twice, so [a comment can be posted twice](#known-limitations).
+
+**Why records are written after the outcome.** The database must never delay, fail or repeat a job, and the job has to end inside the 60 second reclaim time. So the record is handed to a separate thread only after the acknowledgement, dead-letter or failure. The price is that [a record can be lost](#data-and-durability). The diff is not stored; token-like strings in stored text are replaced first, which is a safeguard and not a guarantee.
 
 **Why dry run is the default.** Posting a comment is visible to other people and hard to take back, so it has to be switched on deliberately. Only `REVIEW_DRY_RUN=false` (any case) posts; unset, empty or a typo is a dry run. Without a token, a dry run also needs no network access to GitHub. Dry run only stops posting: **with `ANTHROPIC_API_KEY` set, diffs are still sent to Claude and billed, and with `REVIEW_PROVIDER=gemini` and `GEMINI_API_KEY` set they are still sent to Google (on the free tier, which may use them to improve its products).**
 
@@ -424,11 +494,14 @@ Redelivering the webhook from GitHub does not re-run a job that was queued in th
 
 ## Known limitations
 
-These are known and not fixed in Milestone 1. Details are in [docs/PROGRESS.md](docs/PROGRESS.md).
+These are known and not fixed. Details are in [docs/PROGRESS.md](docs/PROGRESS.md).
 
 **Security and exposure**
 
-- Compose publishes Redis (6379) and the gateway (8080) on 127.0.0.1 only. Any user or program on this machine can still connect to them; Redis then asks for the [password](#redis-password), which protects little while it is the example value. [Docker's documentation](https://docs.docker.com/engine/network/port-publishing/) warns that on Linux with Docker Engine older than 28.0, hosts on the same network segment can still reach ports published on localhost.
+- Compose publishes its five ports on 127.0.0.1 only. Any user or program on this machine can still connect to them; Redis then asks for the [password](#redis-password), which protects little while it is the example value. [Docker's documentation](https://docs.docker.com/engine/network/port-publishing/) warns that on Linux with Docker Engine older than 28.0, hosts on the same network segment can still reach ports published on localhost.
+- The API and dashboard have one shared token, no user accounts, no TLS and no limit on wrong guesses: use a long random token. The API serves at most 16 connections at once, so a local program can keep others out. Records hold repository names and review text, which can quote code.
+- The gateway and worker receive all of `.env`, so the internet-facing gateway also holds `GITHUB_TOKEN`, the model keys and `POSTGRES_PASSWORD`, which it does not use (`DASHBOARD_TOKEN` is blanked for it).
+- Do not expose ports 3000, 8081 or 5432 through a tunnel; only the gateway (8080) is meant to be reachable.
 - Redis connections are not encrypted, there is one password with full access (no per-service users), and whoever can use Docker on the machine can [read it](#redis-password).
 - The gateway accepts up to 25 MiB per request before it can check the signature, but the memory held by request bodies is capped at 128 MiB in total and a request over the cap is refused with 503 ([Gateway limits](#design-decisions)). Still open: there is **no per-IP rate limit**, **no limit on the number of connections** (each costs a few KiB, and slow ones are cut off after 10 seconds), headers are not counted in the budget, a signed request can briefly take about twice its size, and the container's memory can stay above the budget for a while after a burst. A legitimate webhook refused while large uploads fill the budget is lost, as GitHub does not redeliver. It serves plain HTTP.
 - Diffs are untrusted input to the model (Claude or Gemini). The prompt and the comment formatting lower the risk of prompt injection but cannot remove it.
@@ -442,6 +515,13 @@ These are known and not fixed in Milestone 1. Details are in [docs/PROGRESS.md](
 - With more than one worker, a job that runs for over 60 seconds can be claimed again while still running, and so run twice or be dead-lettered early. Nothing refreshes its idle time.
 - The streams are never trimmed, so the volume grows by roughly 0.4 KB per job for good.
 
+**Records and dashboard**
+
+- Records [can be lost](#data-and-durability), and there is no retention limit or backup.
+- Queued and running jobs are not shown, and there is no refresh button or polling.
+- No GitHub login, multiple users, editing or re-running of reviews, or links to GitHub.
+- The records do not say whether a run was a dry run, only whether the review was posted. A comment that was posted but whose reply was lost is recorded as not posted.
+
 **Reviews**
 
 - A job has 40 seconds to fetch the diff and get the review. **A large diff may need longer with Claude**, and then fails 3 times and is dead-lettered; with Gemini, the calls that did not finish are named in a partial comment. Real latency has hardly been measured. Posting can take about 10 seconds more (longer if DNS or GitHub's response headers are very slow), and a slow Redis another 5 for the acknowledgement, so the bounded worst case is about 57.5 seconds, under the 60 second reclaim time.
@@ -454,6 +534,8 @@ These are known and not fixed in Milestone 1. Details are in [docs/PROGRESS.md](
 
 **Not verified**
 
+- The dashboard in browsers other than Chrome, and findings or file lists on a running stack (only in component tests).
+- `scripts/test-durability.sh` since PostgreSQL was added.
 - Anything against the real Anthropic API. Gemini and GitHub have only had the short trial in [Demo](#demo): one repository, one model, one run per pull request.
 - A native Linux Docker engine, latency under concurrent load, and Docker restarting a crashed worker.
 
@@ -466,7 +548,7 @@ This repo follows the Anthropic AI Software Development Life Cycle. Every stage 
 | Intent | [docs/01-intent.md](docs/01-intent.md) |
 | Spec | [docs/02-spec.md](docs/02-spec.md) |
 | Tickets | [docs/03-tickets.md](docs/03-tickets.md) |
-| Plans | [docs/04-plan-m1.md](docs/04-plan-m1.md) |
+| Plans | [docs/04-plan-m1.md](docs/04-plan-m1.md), [docs/06-plan-m2.md](docs/06-plan-m2.md) |
 | Build log | [docs/PROGRESS.md](docs/PROGRESS.md) |
 
 ## Roadmap
@@ -474,7 +556,8 @@ This repo follows the Anthropic AI Software Development Life Cycle. Every stage 
 | Milestone | Goal | State |
 |---|---|---|
 | M1 | Gateway, queue and one worker, end to end, locally in Docker Compose | Complete |
-| M2 | PostgreSQL, user login and a React/TypeScript dashboard | Next: write the spec |
+| M2 | PostgreSQL, read-only API and a React/TypeScript dashboard | Complete |
+| M2 | GitHub App and GitHub login | Not started: [needs the owner](docs/07-github-app-todo.md) |
 | M3 | Terraform, Kubernetes with queue-based autoscaling, and a CI/CD pipeline | Planned |
 | M4 | Observability (OpenTelemetry, Prometheus, Grafana), load testing and the write-up | Planned |
 

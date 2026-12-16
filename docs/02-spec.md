@@ -1,4 +1,4 @@
-# 02 Spec: Milestone 1
+# 02 Spec: Milestones 1 and 2
 
 Stage 2 of the AI SDLC: the behavior, contracts and acceptance criteria, written precisely enough to build and test against. Scope: gateway, queue and one worker, running locally in Docker Compose.
 
@@ -114,3 +114,37 @@ One function: review(diff_text, metadata) returning a review result. Three imple
 7. Killing the worker mid-job does not lose the job: it is redelivered and completed.
 8. A job that always fails is moved to "reviews:dead" after 3 attempts.
 9. The smoke test sends a recorded signed webhook and observes the review log line within 30 seconds.
+
+# Milestone 2: records, API and dashboard
+
+Added to the above. Design: [06-plan-m2.md](06-plan-m2.md). The API's JSON shapes, limits and errors: [worker/README.md](../worker/README.md#api). GitHub App and login are not built ([07-github-app-todo.md](07-github-app-todo.md)).
+
+## Components
+
+| Component | Tech | Responsibility |
+|---|---|---|
+| postgres | PostgreSQL 17 | Store jobs, reviews and findings |
+| api | Python standard library HTTP server (worker image) | Read-only API over the records, port 8081 |
+| dashboard | React, TypeScript, nginx | Web page on port 3000; forwards /api to the API |
+
+All ports are published on 127.0.0.1 only.
+
+## Behavior
+
+- The worker and the API apply the migrations at startup, in the background. A database that is down never delays or fails a job.
+- After an attempt's outcome is decided (acknowledged, dead-lettered or failed), the worker writes one job row per delivery ID (status retrying, completed, skipped or dead) and at most one review with its findings. A record can be lost. The diff is not stored, and token-like strings in stored text are replaced (a safeguard, not a guarantee).
+- GET /api/reviews, GET /api/reviews/{id} and GET /api/stats require "Authorization: Bearer <DASHBOARD_TOKEN>". An empty token, or one starting "change-me", refuses every /api request. GET /healthz needs no token.
+- The dashboard asks for the token, lists jobs, shows a job's review and simple statistics, and renders all review text as text only.
+
+## Configuration
+
+| Variable | Used by | Meaning |
+|---|---|---|
+| POSTGRES_PASSWORD | postgres, worker, api | Required by Docker Compose |
+| POSTGRES_HOST, POSTGRES_PORT | worker, api | Optional. Default postgres and 5432 |
+| POSTGRES_USER, POSTGRES_DB | postgres, worker, api | Optional. Default reviewloop |
+| DASHBOARD_TOKEN | api | Token of the API, typed into the dashboard |
+
+## Acceptance criteria
+
+The criteria of tickets M2-01 to M2-05 in [03-tickets.md](03-tickets.md).
