@@ -339,3 +339,4 @@ Running log of what each Milestone 1 ticket did, decisions made, and anything le
 - `gateway/limits_test.go`: gofmt on the committed (LF) content only realigns one comment; applied.
 - Tests: new `tests/test_retry_partial.py` (fakes and a real Redis), run first before the code (13 of 15 failed). No existing test changed.
 - Not verified: nothing was sent to Google, Anthropic or GitHub, and no live trial was run.
+- Verified on Windows, Python 3.12: full worker `pytest` 757 passed, 1 skipped (SIGTERM on Windows); `go vet` and `go test ./...` passed. In a fresh clone (`.env` from `.env.example`, project `rl-g03-smoke1`): `docker compose up -d --build`, `scripts/smoke.sh` PASS with the stub, `docker compose down`.
