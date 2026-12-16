@@ -4,6 +4,9 @@ An attempt is one delivery of a stream entry, as counted by Redis. A job is
 acknowledged only after its handler returns. A failed or abandoned job stays
 pending until it has been idle long enough to be claimed again, and moves to the
 dead stream instead of getting more than MAX_ATTEMPTS attempts.
+
+The outcome of each attempt is handed to the recorder only once it is decided:
+after the XACK, after the dead-letter, or after the failure (see records.py).
 """
 
 import logging
@@ -16,6 +19,7 @@ from redis.retry import Retry
 
 from jobs import delivery_id_of, parse_job
 from logs import error_text, job_context
+from records import Result, job_record, now
 
 JOB_STREAM = "reviews:jobs"
 DEAD_STREAM = "reviews:dead"
@@ -82,13 +86,15 @@ class Stop:
 
 class Consumer:
     """Processes one job at a time with handler(job); raising means failure.
-    The job says which attempt this is and whether it is the last."""
+    The job says which attempt this is and whether it is the last. A handler may
+    return a records.Result. recorder, if given, gets a records.JobRecord."""
 
     def __init__(self, client, handler, name, *, claim_idle_ms=CLAIM_IDLE_MS,
-                 block_ms=BLOCK_MS, max_attempts=MAX_ATTEMPTS):
+                 block_ms=BLOCK_MS, max_attempts=MAX_ATTEMPTS, recorder=None):
         self.client = client
         self.handler = handler
         self.name = name
+        self.recorder = recorder
         self.claim_idle_ms = claim_idle_ms
         self.block_ms = block_ms
         self.max_attempts = max_attempts
@@ -184,29 +190,64 @@ class Consumer:
             error = (f"attempt limit reached: delivered {deliveries} times, "
                      f"limit {self.max_attempts}")
             last = self._errors.get(entry_id, "none recorded by this worker")
-            self._dead_letter(entry_id, payload, f"{error}; last error: {last}")
+            error = f"{error}; last error: {last}"
+            if self._dead_letter(entry_id, payload, error):
+                self._record(entry_id, payload, "dead", self.max_attempts, error=error)
             return
 
         log.info("job started")
+        started, clock = now(), time.monotonic()
+
+        def record(status, **outcome):
+            self._record(entry_id, payload, status, deliveries, started=started,
+                         duration_ms=duration_ms, **outcome)
+
         try:
-            self.handler(replace(parse_job(payload), attempt=deliveries,
-                                 last_attempt=deliveries >= self.max_attempts))
+            result = self.handler(replace(parse_job(payload), attempt=deliveries,
+                                          last_attempt=deliveries >= self.max_attempts))
         except Exception as exc:
+            duration_ms = int((time.monotonic() - clock) * 1000)
             error = error_text(exc)
             self._errors[entry_id] = error
             log.warning("job failed", extra={"error": error})
-            if deliveries >= self.max_attempts:
-                self._dead_letter(entry_id, payload, error)
+            review = getattr(exc, "review", None)
+            status = "retrying"
+            try:
+                if deliveries >= self.max_attempts:
+                    status = "dead" if self._dead_letter(entry_id, payload, error) else None
+            finally:
+                # None: another worker has finished the job and records it.
+                if status:
+                    record(status, error=error, review=review)
             return
 
-        acked = self.client.xack(JOB_STREAM, GROUP, entry_id)
+        duration_ms = int((time.monotonic() - clock) * 1000)
+        if not isinstance(result, Result):
+            result = Result()
+        try:
+            acked = self.client.xack(JOB_STREAM, GROUP, entry_id)
+        finally:
+            # The work is done even if Redis could not be told.
+            record("skipped" if result.skipped else "completed",
+                   review=result.review, posted=result.posted)
         self._errors.pop(entry_id, None)
         if acked:
             log.info("job completed")
         else:
             log.warning("job completed but was no longer pending")
 
+    def _record(self, entry_id, payload, status, attempts, **outcome):
+        if self.recorder is None:
+            return
+        try:
+            self.recorder.record(
+                job_record(payload, entry_id.decode(), status, attempts, **outcome))
+        except Exception as exc:
+            # A record is never worth a job.
+            log.warning("job not recorded", extra={"error": type(exc).__name__})
+
     def _dead_letter(self, entry_id, payload, error):
+        """Move the entry to the dead stream. False if it was no longer pending."""
         moved = self._dead_letter_script(
             keys=[JOB_STREAM, DEAD_STREAM],
             args=[GROUP, entry_id, payload or b"", error])
@@ -215,3 +256,4 @@ class Consumer:
             log.error("job dead-lettered", extra={"error": error, "stream": DEAD_STREAM})
         else:
             log.warning("job not dead-lettered: no longer pending")
+        return bool(moved)
