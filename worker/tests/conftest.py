@@ -30,7 +30,9 @@ def clean_environment(monkeypatch):
                  "ANTHROPIC_BASE_URL", "ANTHROPIC_LOG", "ANTHROPIC_CUSTOM_HEADERS",
                  "REVIEW_DRY_RUN", "REVIEW_PROVIDER", "GEMINI_API_KEY", "GEMINI_MODEL",
                  "NETRC",
-                 "REDIS_URL", "REDIS_PASSWORD"):
+                 "REDIS_URL", "REDIS_PASSWORD",
+                 "POSTGRES_PASSWORD", "POSTGRES_HOST", "POSTGRES_PORT", "POSTGRES_USER",
+                 "POSTGRES_DB"):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("NO_PROXY", "127.0.0.1,localhost")
 

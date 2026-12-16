@@ -18,6 +18,7 @@ unset WEBHOOK_SECRET
 # characters that are special to shells, .env files, URLs and redis.conf.
 export REDIS_URL=redis://redis:6379/0
 export REDIS_PASSWORD='smoke redis p@ss $x #1 "dq" '\''sq'\'' \ end'
+export POSTGRES_PASSWORD=smoke-test-db-password
 
 # Made-up values. The secret starts with "/" and holds spaces and shell
 # characters, which signing must pass through unchanged.

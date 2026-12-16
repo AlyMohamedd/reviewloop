@@ -7,6 +7,8 @@
 # Also ticket H-01: the ports are published on 127.0.0.1 only, and Redis
 # requires REDIS_PASSWORD. It uses the password from .env (or the shell); with
 # no .env at all it makes up a throwaway one.
+#
+# Ticket M2-01: the same for Postgres and POSTGRES_PASSWORD.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -24,6 +26,11 @@ if [ ! -f .env ] && [ -z "${REDIS_PASSWORD:-}" ]; then
   export REDIS_PASSWORD=scaffold-test-password
 fi
 
+grep -q '^POSTGRES_PASSWORD=.' .env.example || fail ".env.example does not set POSTGRES_PASSWORD"
+if [ ! -f .env ] && [ -z "${POSTGRES_PASSWORD:-}" ]; then
+  export POSTGRES_PASSWORD=scaffold-test-password
+fi
+
 echo "== validating docker compose config =="
 # Output discarded: it includes the password and any other values from .env.
 docker compose config >/dev/null || fail "docker compose config is invalid"
@@ -38,6 +45,14 @@ fi
   fail "the error does not say to set REDIS_PASSWORD (see README): $out"
 echo "ok"
 
+echo "== an empty POSTGRES_PASSWORD is refused with a clear message =="
+if out=$(POSTGRES_PASSWORD= docker compose config 2>&1 >/dev/null); then
+  fail "docker compose accepted an empty POSTGRES_PASSWORD"
+fi
+[[ $out == *POSTGRES_PASSWORD* && $out == *README* ]] ||
+  fail "the error does not say to set POSTGRES_PASSWORD (see README): $out"
+echo "ok"
+
 cleanup() {
   docker compose down >/dev/null 2>&1 || true
 }
@@ -47,7 +62,7 @@ echo "== starting services =="
 docker compose up -d --build
 
 echo "== waiting for all services to be healthy or running =="
-services="redis gateway worker"
+services="redis postgres gateway worker"
 deadline=$((SECONDS + 60))
 for svc in $services; do
   while true; do
@@ -68,11 +83,11 @@ for svc in $services; do
   done
 done
 
-echo "== all three containers are healthy or running =="
+echo "== all containers are healthy or running =="
 docker compose ps
 
 echo "== ports are published on 127.0.0.1 only =="
-for entry in redis:6379 gateway:8080; do
+for entry in redis:6379 postgres:5432 gateway:8080; do
   svc=${entry%:*}
   port=${entry#*:}
   id=$(docker compose ps -q "$svc" | tr -d '\r')

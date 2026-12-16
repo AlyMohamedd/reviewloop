@@ -7,6 +7,7 @@ FROM python:3.12-slim
 COPY --from=build /opt/venv /opt/venv
 WORKDIR /app
 COPY *.py ./
+COPY migrations ./migrations
 ENV PATH=/opt/venv/bin:$PATH PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1
 USER 10001:10001
 # Exec form: Python is PID 1 and receives SIGTERM.
