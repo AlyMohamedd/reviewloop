@@ -10,7 +10,7 @@ import requests
 
 import comment_poster
 import handler
-from comment_poster import CommentError, RateLimited, find_posted_comment, format_comment
+from comment_poster import CommentError, RateLimited, find_comment, format_comment
 from conftest import job_payload
 from consumer import CLAIM_IDLE_MS
 from jobs import Job
@@ -157,16 +157,17 @@ def test_a_forged_marker_in_review_text_does_not_suppress_the_review(live):
 
     run(live)
 
-    assert len(live.posts) == 1
+    assert live.posts == [] and len(live.patches) == 1  # the bot's own, updated (G-05)
 
 
-def test_a_different_head_commit_on_the_same_pull_request_is_posted(live):
+def test_a_different_head_commit_updates_and_another_pull_request_posts(live):
     live.comments = [comment(format_comment(make_review(), JOB))]
+    live.head_sha = "d" * 40
 
     run(live, job=Job(**job_payload(head_sha="d" * 40)))
     run(live, job=Job(**job_payload(pr_number=43)))
 
-    assert len(live.posts) == 2
+    assert len(live.patches) == 1 and len(live.posts) == 1
 
 
 @pytest.mark.parametrize("edit", [
@@ -310,7 +311,7 @@ def test_a_lookup_that_cannot_connect_fails_without_details(monkeypatch):
         url = server.url
 
     with pytest.raises(CommentError, match="ConnectionError|ConnectTimeout") as raised:
-        find_posted_comment(JOB, base_url=url, token=TOKEN, connect_timeout=1)
+        find_comment(JOB, base_url=url, token=TOKEN, connect_timeout=1)
 
     assert TOKEN not in str(raised.value) and url not in str(raised.value)
 
@@ -321,18 +322,19 @@ def test_a_slow_lookup_is_bounded_by_its_budget(live):
     started = time.monotonic()
 
     with pytest.raises(CommentError, match="time"):
-        find_posted_comment(JOB, base_url=live.url, token=TOKEN, budget=0.5)
+        find_comment(JOB, base_url=live.url, token=TOKEN, budget=0.5)
 
     assert time.monotonic() - started < 3
 
 
 def test_the_lookup_fits_inside_the_review_time():
     # It runs before the review, inside the job's 40 seconds, so the review
-    # and the comment keep the timing of M1-09.
-    worst = comment_poster.LOOKUP_BUDGET + comment_poster.LOOKUP_READ_TIMEOUT
-    assert worst <= 10
-    assert handler.JOB_DEADLINE + comment_poster.CONNECT_TIMEOUT + comment_poster.READ_TIMEOUT \
-        <= CLAIM_IDLE_MS / 1000 - 5
+    # and the comment keep the timing of M1-09. The last request may start just
+    # before the budget ends.
+    worst = (comment_poster.LOOKUP_BUDGET + comment_poster.LOOKUP_CONNECT_TIMEOUT
+             + comment_poster.LOOKUP_READ_TIMEOUT)
+    assert worst <= 11
+    assert handler.JOB_DEADLINE + comment_poster.WRITE_BUDGET <= CLAIM_IDLE_MS / 1000 - 5
 
 
 # The token owner cannot be identified
@@ -377,13 +379,13 @@ def test_dry_run_without_a_token_makes_no_request_at_all(monkeypatch):
     monkeypatch.setattr(requests.Session, "send", refuse)
 
     handler.handle_job(JOB, reviewer=StubReviewer())
-    assert find_posted_comment(JOB) is None
+    assert find_comment(JOB) is None
 
 
 def test_live_without_a_token_looks_nothing_up(monkeypatch, github):
     monkeypatch.setenv("REVIEW_DRY_RUN", "false")
 
-    assert find_posted_comment(JOB, base_url=github.url) is None  # posting fails later
+    assert find_comment(JOB, base_url=github.url) is None  # posting fails later
 
     assert github.requests == [] and github.posts == []
 

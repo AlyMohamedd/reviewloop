@@ -200,6 +200,22 @@ Acceptance criteria:
 
 - Done when: the worker and gateway tests pass, CI is green, and both scripts pass on a fresh clone with the stub.
 
+## G-05 One comment per pull request
+Each push added another comment. A pull request now has one, updated in place.
+
+Acceptance criteria:
+1. The first review is posted; a new head commit updates that comment with PATCH (marker head, header with the real reviewer and model, and review all replaced) instead of posting another.
+2. The comment is found by the hidden marker on its first line, only among comments by the token's own account. Someone else's comment is never edited, and a marker imitated in model output is not picked up.
+3. Of several own comments from the earlier behaviour, the newest (highest ID) is updated.
+4. No marker found, or the comment deleted (also between the lookup and the update, a 404 on PATCH): a new comment is posted.
+5. The same head commit (duplicate delivery) does nothing and calls no model.
+6. A job for a head commit the pull request has moved past does not overwrite the comment.
+7. A failed lookup, or an update that fails other than with 404, fails the job; a lost reply leads to no second comment. Dry run stays the default and writes nothing to GitHub.
+8. Every bounded step of a job, including the PATCH and the POST after a 404, ends before the 60 s reclaim time, with a test. Dead-letter and the records' posted flag keep their meaning.
+9. README, worker README and spec say so, including that updating needs the same token permission as posting.
+
+- Done when: the worker and gateway tests pass with GitHub faked, CI is green, and `scripts/smoke.sh` passes on a fresh clone with the stub.
+
 ## D-01 README demo from the trial runs
 
 Acceptance criteria:

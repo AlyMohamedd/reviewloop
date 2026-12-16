@@ -219,7 +219,7 @@ def test_a_job_that_is_retried_still_ends_before_it_can_be_reclaimed():
     # longest attempt is the one that posts, on the last delivery.
     redis = connect("redis://localhost:6379/0").connection_pool.connection_kwargs
     worst = (handler.JOB_DEADLINE + gemini_reviewer._COLLECT_GRACE
-             + comment_poster.CONNECT_TIMEOUT + comment_poster.READ_TIMEOUT
+             + comment_poster.WRITE_BUDGET
              + redis["socket_connect_timeout"] + redis["socket_timeout"])
     assert worst < CLAIM_IDLE_MS / 1000
 

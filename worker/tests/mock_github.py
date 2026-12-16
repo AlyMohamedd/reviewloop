@@ -8,6 +8,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit
 
 _COMMENTS_PATH = re.compile(r"/repos/[^/]+/[^/]+/issues/\d+/comments")
+_COMMENT_PATH = re.compile(r"/repos/[^/]+/[^/]+/issues/comments/(\d+)")
+_PULL_PATH = re.compile(r"/repos/[^/]+/[^/]+/pulls/\d+")
 
 
 @dataclass
@@ -26,6 +28,11 @@ class MockGitHub:
     """Serves `reply` to every GET and `post_reply` to every POST, and records
     what was asked.
 
+    A GET of a pull request that asks for JSON reports `head_sha` as its head (or
+    `pull_reply`). A PATCH of a stored comment replaces its body and is answered
+    200, of any other 404; `patch_reply` overrides the answer (only a 200 stores
+    the body) and `drop_patch_reply` closes the connection after storing.
+
     Two GET paths are modelled: `/user` (the token's owner, `user`, or
     `user_reply`) and an issue's comments (the stored `comments`, paginated by
     per_page and page with a Link header, or `list_reply`). A POST answered 201
@@ -43,6 +50,11 @@ class MockGitHub:
         self.list_reply = None
         self.max_per_page = 100
         self.drop_post_reply = False
+        self.head_sha = "a" * 40
+        self.pull_reply = None
+        self.patches = []  # (path, headers with lower-case names, body bytes)
+        self.patch_reply = None
+        self.drop_patch_reply = False
         self._closing = threading.Event()
         mock = self
 
@@ -57,7 +69,7 @@ class MockGitHub:
                 mock.requests.append((self.path, headers))
                 self.close_connection = True
                 try:
-                    mock._send(self, mock._route(self.path))
+                    mock._send(self, mock._route(self.path, headers))
                 except OSError:
                     pass  # the client gave up
 
@@ -67,7 +79,9 @@ class MockGitHub:
                 mock.posts.append((self.path, headers, body))
                 self.close_connection = True
                 if mock.post_reply.status == 201:
-                    mock.comments.append({"id": 5000 + len(mock.comments), "user": mock.user,
+                    # Like GitHub's, a new ID is higher than every earlier one.
+                    ids = [c["id"] for c in mock.comments if isinstance(c, dict) and "id" in c]
+                    mock.comments.append({"id": max(ids, default=5000) + 1, "user": mock.user,
                                           "body": json.loads(body)["body"]})
                 if mock.drop_post_reply:
                     return  # nothing is sent: the connection is closed
@@ -76,12 +90,37 @@ class MockGitHub:
                 except OSError:
                     pass  # the client gave up
 
+        def do_patch(handler):
+            headers = {name.lower(): value for name, value in handler.headers.items()}
+            body = handler.rfile.read(int(headers.get("content-length", 0)))
+            mock.patches.append((handler.path, headers, body))
+            handler.close_connection = True
+            found = _COMMENT_PATH.fullmatch(handler.path)
+            stored = next((c for c in mock.comments if isinstance(c, dict)
+                           and found and c.get("id") == int(found[1])), None)
+            reply = mock.patch_reply or Reply(
+                status=200 if stored else 404, body=b"{}", content_type="application/json")
+            if stored and reply.status == 200:
+                stored["body"] = json.loads(body)["body"]
+            if mock.drop_patch_reply:
+                return
+            try:
+                mock._send(handler, reply)
+            except OSError:
+                pass  # the client gave up
+
+        Handler.do_PATCH = do_patch
+
         self._server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         self._server.daemon_threads = True
         self.url = f"http://127.0.0.1:{self._server.server_address[1]}"
 
-    def _route(self, target):
+    def _route(self, target, headers):
         url = urlsplit(target)
+        if _PULL_PATH.fullmatch(url.path) and headers.get("accept", "").endswith("+json"):
+            return self.pull_reply or Reply(
+                body=json.dumps({"head": {"sha": self.head_sha}}).encode(),
+                content_type="application/json")
         if url.path == "/user":
             return self.user_reply or Reply(
                 body=json.dumps(self.user).encode(), content_type="application/json")
