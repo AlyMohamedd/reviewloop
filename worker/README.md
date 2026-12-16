@@ -1,8 +1,8 @@
 # worker
 
-Python service that consumes review jobs from Redis Streams, fetches the pull-request diff, reviews it with Claude (or the stub reviewer) and posts or logs the result.
+Python service that consumes review jobs from Redis Streams, fetches the pull-request diff, reviews it with Claude, Gemini or the stub reviewer, posts or logs the result, and records it in Postgres. The same folder holds the read-only [API](#api) over those records.
 
-Built in tickets M1-06 to M1-09. See docs/02-spec.md and docs/04-plan-m1.md. The parts are the consumer loop (read, acknowledge, reclaim, dead-letter), the diff fetcher (`diff_fetcher.py`, capped at 200 KB by whole files), the reviewer (`reviewer.py`) and the comment poster (`comment_poster.py`). `handler.py` ties them together.
+Built in tickets M1-06 to M1-09, the records and API in M2-01 to M2-03. See docs/02-spec.md, docs/04-plan-m1.md and docs/06-plan-m2.md. The parts are the consumer loop (read, acknowledge, reclaim, dead-letter), the diff fetcher (`diff_fetcher.py`, capped at 200 KB by whole files), the reviewer (`reviewer.py`) and the comment poster (`comment_poster.py`). `handler.py` ties them together.
 
 The worker connects to `REDIS_URL`, with `REDIS_PASSWORD` when the URL holds no password (empty for a Redis without one).
 

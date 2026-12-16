@@ -384,3 +384,10 @@ Running log of what each Milestone 1 ticket did, decisions made, and anything le
 - Headers: CSP `default-src 'none'` with only same-origin scripts, styles and requests, `nosniff`, `X-Frame-Options: DENY` and `frame-ancestors 'none'`, `no-referrer`, same-origin opener. The container gets no environment variables. Its health check covers nginx only; an API that is down shows on the page.
 - Verified on Windows: 17 component tests with a fake `fetch` (Node 18.16), type check and build. In a fresh clone (`.env` from `.env.example` with a random token, project `rl-m2-04-a`): `up -d --build --wait` healthy, `smoke.sh` PASS, and headless Chrome (playwright-core, installed outside the project) signed in at 127.0.0.1:3000, was returned to the entry by a wrong token, saw the smoke test's review in the list and its detail, and signed out, with no console errors after sign-in; `test-scaffold.sh` passed; `down -v`. Screenshots in `logs/` (not committed). Go and Python code is unchanged and their tests were not rerun locally (CI does).
 - Not verified: `test-smoke.sh` and `test-durability.sh` were not run; no browser other than Chrome; findings and file lists were only seen in the component tests (the stub review has none). README is left to M2-05.
+
+### M2-05: documentation
+
+- README: dashboard, ports, `POSTGRES_PASSWORD` and `DASHBOARD_TOKEN`, upgrade note for existing `.env` files, volumes and lost records, architecture, limitations, roadmap, status. Trial results unchanged. Spec: short Milestone 2 section. Worker README: intro updated.
+- Docs only. Statements were checked by reading the code; no stack, script or local test suite was run for this ticket. `test-durability.sh` has not been run since Postgres was added; `test-smoke.sh` last passed in M2-01.
+- Noticed, not fixed: `gateway` gets all of `.env` through `env_file`, so the internet-facing service holds `GITHUB_TOKEN`, the model keys and `POSTGRES_PASSWORD`, which it does not use (documented under known limitations). Worth a small ticket.
+- Left: M2-GA (needs the owner, docs/07-github-app-todo.md).
