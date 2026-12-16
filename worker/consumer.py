@@ -8,6 +8,7 @@ dead stream instead of getting more than MAX_ATTEMPTS attempts.
 
 import logging
 import time
+from dataclasses import replace
 
 import redis
 from redis.backoff import NoBackoff
@@ -80,7 +81,8 @@ class Stop:
 
 
 class Consumer:
-    """Processes one job at a time with handler(job); raising means failure."""
+    """Processes one job at a time with handler(job); raising means failure.
+    The job says which attempt this is and whether it is the last."""
 
     def __init__(self, client, handler, name, *, claim_idle_ms=CLAIM_IDLE_MS,
                  block_ms=BLOCK_MS, max_attempts=MAX_ATTEMPTS):
@@ -187,7 +189,8 @@ class Consumer:
 
         log.info("job started")
         try:
-            self.handler(parse_job(payload))
+            self.handler(replace(parse_job(payload), attempt=deliveries,
+                                 last_attempt=deliveries >= self.max_attempts))
         except Exception as exc:
             error = error_text(exc)
             self._errors[entry_id] = error

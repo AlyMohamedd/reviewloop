@@ -149,6 +149,7 @@ Work on which model reviews the diff. `REVIEW_DRY_RUN` stays `true` by default. 
 |---|---|---|
 | G-01 | Worker: Gemini reviewer | H-05 |
 | G-02 | Worker: review quality and an honest comment | G-01 |
+| G-03 | Worker: retry a partial review before posting it | G-02 |
 
 ### G-01 Gemini reviewer
 Add a Gemini reviewer next to the stub and Claude reviewers so ReviewLoop can run on a free Google Gemini API key.
@@ -173,5 +174,16 @@ Acceptance criteria:
 4. The Gemini reviewer reviews per file, or small groups of files under a size limit, in separate calls, at most 3 in flight, and merges the findings into the one comment. The review prompt has an explicit checklist (injection; unsafe deserialization or eval; authentication and authorization; secrets or passwords in logs; path traversal; arithmetic and off-by-one logic errors; inverted conditions; missing error handling; resource leaks) and asks for every issue found, not only the top few.
 5. One comment per pull request; REVIEW_DRY_RUN defaults to true; the job deadline stays below the 60 s reclaim idle time; a failed call for one file does not lose the findings of the others, and the comment names the files that failed.
 6. Tests cover each of the above, including the deadline, partial failure and the list of skipped files. pytest, the Go tests, lint and CI pass.
+
+- Done when: the worker and gateway tests pass with the APIs faked, CI is green, and `scripts/smoke.sh` passes on a fresh clone with the stub.
+
+### G-03 Retry a partial review
+Since G-02 a passing 429 or 503 on one call gives a partial comment that is never retried. Retry the job first and post a partial review only when no attempts remain.
+Acceptance criteria:
+1. When some Gemini calls of a job fail and others succeed, the job is retried while attempts remain; the partial review (naming the failed files) is posted (or logged in dry run) only on the final attempt. A later attempt where all calls succeed posts the full review.
+2. A job where every call fails behaves as before (retried, then dead-lettered).
+3. The job deadline plus the worst-case bounded steps stays below the 60 s reclaim time, with a test.
+4. Tests use fakes only (no real Gemini or GitHub), including: partial on attempts 1 and 2 raises and posts nothing, partial on attempt 3 posts and acknowledges, recovery on attempt 2, all-fail unchanged, and an end-to-end path through the consumer with Redis showing that the attempt number reaches the handler.
+5. `gateway/limits_test.go` is formatted with gofmt (formatting only), and the Go tests still pass.
 
 - Done when: the worker and gateway tests pass with the APIs faked, CI is green, and `scripts/smoke.sh` passes on a fresh clone with the stub.

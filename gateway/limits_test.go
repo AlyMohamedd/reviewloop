@@ -259,7 +259,7 @@ func TestCapacityIsReleasedWhenTheHandlerPanics(t *testing.T) {
 
 func TestHealthEndpointsDoNotUseTheBudget(t *testing.T) {
 	l := testLimiter()
-	l.tryAcquire(testBudget - testHold) // completely full: large bodies at their ceiling,
+	l.tryAcquire(testBudget - testHold)       // completely full: large bodies at their ceiling,
 	for i := 0; i < testHold/testSmall; i++ { // small ones using the headroom
 		l.tryAcquire(testSmall)
 	}
