@@ -70,7 +70,7 @@ class Result:
 
     review: object = None  # a reviewer.Review
     posted: bool = False  # False in dry run
-    skipped: bool = False  # the comment for this head commit already existed
+    skipped: bool = False  # already reviewed, or a stale job (G-05)
 
 
 @dataclass(frozen=True)

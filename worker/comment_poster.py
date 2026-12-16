@@ -1,4 +1,6 @@
-"""Turn a review into one Markdown comment, then post it or, in dry run, log it.
+"""Turn a review into one Markdown comment, then write it to the pull request or,
+in dry run, log it. A pull request has one such comment: a later head commit
+updates it in place (G-05).
 
 Everything the reviewer wrote is untrusted. It is shown only inside code blocks
 and code spans, where GitHub makes no mentions, links, issue references, images
@@ -7,11 +9,12 @@ or HTML.
 Every failure raises CommentError and nothing is retried or waited for here: the
 queue redelivers the job.
 
-A job can run twice (a lost reply, a lost acknowledgement), so before the review
-the handler asks find_posted_comment whether this token's own account already
-commented on the pull request for this head commit. Every comment starts with a
-hidden marker line that says so. See docs/PROGRESS.md (H-05) for what that does
-and does not cover.
+Every comment starts with a hidden marker line that names the pull request and
+the head commit reviewed. Before the review the handler asks find_comment for the
+comment this token's own account already has on the pull request. A job can run
+twice (a lost reply, a lost acknowledgement), and a late job must not replace the
+review of a newer head. See docs/PROGRESS.md (H-05, G-05) for what this does and
+does not cover.
 """
 
 import json
@@ -21,6 +24,7 @@ import re
 import textwrap
 import time
 import unicodedata
+from dataclasses import dataclass
 
 import requests
 from urllib3.exceptions import HTTPError
@@ -42,15 +46,20 @@ MAX_LISTED_FILES = 30
 MAX_LIST_BYTES = 8_000
 _WRAP_WIDTH = 90
 
-# Seconds. A review is done at most 40 seconds into a job, so these keep the POST
-# and the acknowledgement inside the 60 second reclaim idle time.
+# Seconds. A review is done at most 40 seconds into a job, so these keep the
+# writing of the comment and the acknowledgement inside the 60 second reclaim idle
+# time.
 CONNECT_TIMEOUT = 3
 READ_TIMEOUT = 7
+# For the writing as a whole: a PATCH answered 404 is followed by a POST, which
+# gets only what the PATCH left, and is not started with less than MIN_POST_TIME.
+WRITE_BUDGET = CONNECT_TIMEOUT + READ_TIMEOUT
+MIN_POST_TIME = 4
 
-# Finding an earlier comment. The lookup runs before the review, inside the job's
+# Finding the earlier comment. The lookup runs before the review, inside the job's
 # 40 seconds (it only shortens the time the review has), so it adds nothing to the
-# 50 seconds that end with the POST. It is not retried: a failure fails the job.
-LOOKUP_BUDGET = 6  # seconds for /user and all pages together, checked between reads
+# 50 seconds that end with the writing. It is not retried: a failure fails the job.
+LOOKUP_BUDGET = 6  # seconds for all of its requests together, checked between reads
 LOOKUP_CONNECT_TIMEOUT = 2
 LOOKUP_READ_TIMEOUT = 3
 PAGE_SIZE = 100  # GitHub's maximum
@@ -203,9 +212,9 @@ def format_comment(review, job=None):
     return "\n\n".join(parts) + "\n"
 
 
-def publish_review(job, review, *, base_url=API_URL):
-    """Post the review on the pull request, or only log it in dry run. Returns
-    whether it was posted."""
+def publish_review(job, review, *, base_url=API_URL, comment_id=None):
+    """Write the review to the pull request, over the comment comment_id if there
+    is one, or only log it in dry run. Returns whether it was written."""
     body = format_comment(review, job)
     details = {"repo": job.repo, "pr_number": job.pr_number, "reviewer": review.reviewer,
                "findings": len(review.findings), "truncated": review.truncated,
@@ -221,10 +230,38 @@ def publish_review(job, review, *, base_url=API_URL):
         raise CommentError("GITHUB_TOKEN is not set, so the comment cannot be posted")
     if review.reviewer == "stub":
         log.warning("posting a stub review: no model was called", extra=details)
-    post_comment(job.repo, job.pr_number, body, token, base_url=base_url)
+    done = write_comment(job.repo, job.pr_number, body, token, comment_id, base_url=base_url)
     # The body may quote the diff, so a live run does not log it.
-    log.info("review comment posted", extra=details)
+    log.info(f"review comment {done}", extra=details)
     return True
+
+
+def write_comment(repo, pr_number, body, token, comment_id, *, base_url=API_URL,
+                  budget=WRITE_BUDGET, minimum=MIN_POST_TIME):
+    """Update the comment comment_id, or create one if comment_id is None or the
+    comment no longer exists. Returns "updated" or "posted".
+
+    Only a 404 to the update leads to a new comment. After any other failure the
+    old one may or may not have been changed, so the job fails and the retry
+    looks again.
+    """
+    if comment_id is None:
+        post_comment(repo, pr_number, body, token, base_url=base_url)
+        return "posted"
+    give_up_at = time.monotonic() + budget
+    if update_comment(repo, comment_id, body, token, base_url=base_url):
+        return "updated"
+    log.warning("the earlier review comment is gone, so a new one is posted",
+                extra={"repo": repo, "pr_number": pr_number, "comment_id": comment_id})
+    left = give_up_at - time.monotonic()
+    if left < minimum:
+        # The retry finds no comment and posts one.
+        raise CommentError("not enough time left to post a new comment")
+    connect_timeout = min(CONNECT_TIMEOUT, left / 2)
+    post_comment(repo, pr_number, body, token, base_url=base_url,
+                 connect_timeout=connect_timeout,
+                 read_timeout=min(READ_TIMEOUT, left - connect_timeout))
+    return "posted"
 
 
 def post_comment(repo, pr_number, body, token, *, base_url=API_URL,
@@ -235,36 +272,56 @@ def post_comment(repo, pr_number, body, token, *, base_url=API_URL,
         raise CommentError("invalid repository name")
     if type(pr_number) is not int or pr_number <= 0:
         raise CommentError("invalid pull request number")
+    # In GitHub's API, a comment on a pull request as a whole is an issue comment.
+    _write(requests.post, f"{base_url}/repos/{repo}/issues/{pr_number}/comments", body, token,
+           (connect_timeout, read_timeout), expected=201)
+
+
+def update_comment(repo, comment_id, body, token, *, base_url=API_URL,
+                   connect_timeout=CONNECT_TIMEOUT, read_timeout=READ_TIMEOUT):
+    """Replace the body of a comment. Only HTTP 200 is success. Returns False if
+    there is no such comment (404)."""
+    if not isinstance(repo, str) or not is_valid_repo(repo):
+        raise CommentError("invalid repository name")
+    if type(comment_id) is not int or comment_id <= 0:
+        raise CommentError("invalid comment id")
+    return _write(requests.patch, f"{base_url}/repos/{repo}/issues/comments/{comment_id}", body,
+                  token, (connect_timeout, read_timeout), expected=200, may_be_gone=True)
+
+
+def _write(send, url, body, token, timeouts, *, expected, may_be_gone=False):
     try:
         auth = bearer_auth(token)
     except ValueError as exc:
         raise CommentError(str(exc)) from None
 
     try:
-        # In GitHub's API, a comment on a pull request as a whole is an issue comment.
-        with requests.post(
-            f"{base_url}/repos/{repo}/issues/{pr_number}/comments",
+        with send(
+            url,
             json={"body": body},
             headers={"Accept": "application/vnd.github+json",
                      "X-GitHub-Api-Version": API_VERSION,
                      "User-Agent": "reviewloop-worker"},
             auth=auth,
-            timeout=(connect_timeout, read_timeout),
+            timeout=timeouts,
             # The token goes to the API URL above and nowhere else.
             allow_redirects=False,
             # The status says enough, so the response body is never read.
             stream=True,
         ) as response:
-            _check_response(response)
+            if may_be_gone and response.status_code == 404:
+                return False
+            _check_response(response, expected)
+            return True
     except (requests.RequestException, HTTPError, OSError) as exc:
         # Only the type: library messages are not guaranteed to be free of
         # request details.
         raise CommentError(f"GitHub request failed: {type(exc).__name__}") from None
 
 
-def _check_response(response):
+def _check_response(response, expected):
     status = response.status_code
-    if status == 201:
+    if status == expected:
         return
     limits = rate_limit_headers(response)
     if limits is not None:
@@ -276,17 +333,30 @@ def _check_response(response):
 
 # Finding an earlier comment
 
-def find_posted_comment(job, *, base_url=API_URL, token=None, budget=LOOKUP_BUDGET,
-                        connect_timeout=LOOKUP_CONNECT_TIMEOUT,
-                        read_timeout=LOOKUP_READ_TIMEOUT, max_pages=MAX_PAGES):
-    """The id of the comment this token's account already made on the pull request
-    for the job's head commit, or None. In dry run nothing is requested.
+@dataclass(frozen=True)
+class Earlier:
+    """The review comment a pull request already has."""
+
+    comment_id: int
+    same_head: bool  # it is about the job's head commit: nothing is left to do
+    stale: bool  # the job's head commit is no longer the pull request's
+
+
+def find_comment(job, *, base_url=API_URL, token=None, budget=LOOKUP_BUDGET,
+                 connect_timeout=LOOKUP_CONNECT_TIMEOUT,
+                 read_timeout=LOOKUP_READ_TIMEOUT, max_pages=MAX_PAGES):
+    """The comment this token's account already has on the job's pull request, as
+    an Earlier, or None. In dry run nothing is requested.
+
+    Of several (one per head commit, before G-05) it is the newest, the one with
+    the highest ID. When it is about another head commit than the job's, GitHub is
+    also asked for the current head: a job that is behind must not replace it.
 
     The account is the one GET /user reports for the token. If GitHub says that
     endpoint is not available to this kind of token (403 or 404) the account is
     unknown, so no comment can be called "ours": the check is off and None is
     returned, with a warning. Any other failure raises, and the caller must not
-    post: the comment might exist.
+    write: the comment might exist.
     """
     if is_dry_run():
         return None
@@ -296,7 +366,10 @@ def find_posted_comment(job, *, base_url=API_URL, token=None, budget=LOOKUP_BUDG
         # Nothing to look up with. Posting fails for the same reason, after the
         # review, as before.
         return None
-    marker = marker_for(job)
+    current = marker_for(job)
+    # The marker of any head commit of this pull request, as a whole line.
+    any_head = re.compile(re.escape(current.replace(job.head_sha.lower(), "HEAD"))
+                          .replace("HEAD", "([0-9a-f]{40})"))
     try:
         auth = bearer_auth(token)
     except ValueError as exc:
@@ -313,15 +386,24 @@ def find_posted_comment(job, *, base_url=API_URL, token=None, budget=LOOKUP_BUDG
 
     first = f"{base_url}/repos/{job.repo}/issues/{job.pr_number}/comments"
     url = f"{first}?per_page={PAGE_SIZE}"
+    newest = None  # (comment ID, head commit)
     for _ in range(max_pages):
         comments, url = _comments_page(get, url, first)
         for item in comments:
-            if _is_ours(item, owner, marker):
-                return item["id"]
+            head = _our_head(item, owner, any_head)
+            if head and (newest is None or item["id"] > newest[0]):
+                newest = (item["id"], head)
         if url is None:
-            return None
-    raise CommentError(
-        f"more than {max_pages} pages of comments: cannot tell whether the review was posted")
+            break
+    else:
+        raise CommentError(
+            f"more than {max_pages} pages of comments: cannot tell whether the review was posted")
+    if newest is None:
+        return None
+    comment_id, head = newest
+    same_head = head == job.head_sha.lower()
+    stale = not same_head and _current_head(get, base_url, job) != job.head_sha.lower()
+    return Earlier(comment_id, same_head, stale)
 
 
 class _Getter:
@@ -415,17 +497,33 @@ def _comments_page(get, url, first):
     return comments, following
 
 
-def _is_ours(item, owner, marker):
-    """Whether a listed comment is by the token's account and starts with the marker."""
+def _current_head(get, base_url, job):
+    """The head commit the pull request has now, in lower case."""
+    what = "request for the pull request"
+    status, _, body = get(f"{base_url}/repos/{job.repo}/pulls/{job.pr_number}")
+    if status != 200:
+        raise CommentError(f"GitHub returned HTTP {status} to the {what}")
+    pull = _decode(body, what)
+    head = pull.get("head") if isinstance(pull, dict) else None
+    sha = head.get("sha") if isinstance(head, dict) else None
+    if not (isinstance(sha, str) and is_valid_sha(sha)):
+        raise CommentError("GitHub's answer about the pull request is not usable")
+    return sha.lower()
+
+
+def _our_head(item, owner, any_head):
+    """The head commit a listed comment is about, if it is by the token's account
+    and starts with the marker of this pull request. Otherwise None."""
     if not isinstance(item, dict):
-        return False
+        return None
     user, body, number = item.get("user"), item.get("body"), item.get("id")
     if not isinstance(user, dict) or type(user.get("id")) is not int or user["id"] != owner:
-        return False
+        return None
     if not isinstance(body, str) or type(number) is not int:
-        return False
+        return None
     # Only the first line counts. Review text is never there and a quote ("> ...")
     # does not match. GitHub may store line breaks as CRLF, and a byte order mark
     # or blank lines may precede it.
     first_line = body.lstrip("﻿ \t\r\n").split("\n", 1)[0].strip()
-    return first_line == marker
+    found = any_head.fullmatch(first_line)
+    return found[1] if found else None

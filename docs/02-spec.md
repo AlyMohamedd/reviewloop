@@ -53,9 +53,20 @@ Stream entries have one field, "payload", holding JSON:
 1. Join consumer group "reviewers" on "reviews:jobs" (create it if missing) and read with XREADGROUP.
 2. Fetch the pull-request diff from the GitHub REST API using the token in GITHUB_TOKEN. If the diff is larger than 200 KB, keep whole files until the cap is reached and record in the review that it was truncated.
 3. Call the reviewer (see below) and validate the result against the review schema. If the result is not valid JSON for the schema, retry the call once. The Gemini reviewer may split the diff by file into several calls (ticket G-02); each has the one retry, all end by the job's deadline, and if some of them fail, the job fails and is retried while attempts remain, and on the last attempt yields a partial review that names the files not reviewed (ticket G-03).
-4. Post one summary comment on the pull request, naming the reviewer and model and any files that were not reviewed, or only log it when REVIEW_DRY_RUN is "true" (the default).
-5. XACK the message only after the comment is posted or logged.
+4. Write one summary comment on the pull request, naming the reviewer and model and any files that were not reviewed, or only log it when REVIEW_DRY_RUN is "true" (the default). There is one such comment per pull request (ticket G-05, see below).
+5. XACK the message only after the comment is posted, updated or logged, or the job is skipped (below).
 6. On any failure, leave the message unacknowledged. A reclaim step (XAUTOCLAIM, idle over 60 seconds) redelivers it. After 3 delivery attempts the job is copied to the stream "reviews:dead" with the error text and then acknowledged.
+
+### One comment per pull request (ticket G-05)
+
+In a live run, before the diff fetch and the review, the worker looks for the comment it already has: of the comments by the token's own account (GET /user) whose first line is this pull request's hidden marker `<!-- reviewloop:v1 repo=<owner/name> pr=<n> head=<sha> -->`, the one with the highest ID.
+
+- None: post a new comment.
+- Its marker names the job's head commit: nothing is done and the job is acknowledged.
+- It names another commit, and the pull request's current head (GET /repos/{repo}/pulls/{n}) is not the job's: the job is stale; nothing is done and it is acknowledged.
+- Otherwise: review, then replace the whole body with PATCH /repos/{repo}/issues/comments/{id}. A 404 means the comment is gone: post a new one. Any other failure fails the job.
+
+A failed lookup fails the job. The update, and the post after a 404, share one 10 second budget, so a job still ends before the 60 second reclaim. Dry run writes nothing.
 
 ### Reviewer interface
 
