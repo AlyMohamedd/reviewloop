@@ -32,13 +32,13 @@ if [ ! -f .env ] && [ -z "${POSTGRES_PASSWORD:-}" ]; then
 fi
 
 echo "== validating the compose file =="
-# "ps" loads and interpolates the file without printing any value from .env.
-docker compose ps -q >/dev/null || fail "docker-compose.yml is invalid"
+# A dry run loads and interpolates the file, starts nothing and prints no value.
+docker compose --dry-run up -d >/dev/null 2>&1 || fail "docker-compose.yml is invalid"
 echo "ok"
 
 echo "== an empty REDIS_PASSWORD is refused with a clear message =="
 # A variable set in the shell, even to nothing, overrides .env.
-if out=$(REDIS_PASSWORD= docker compose ps -q 2>&1 >/dev/null); then
+if out=$(REDIS_PASSWORD= docker compose --dry-run up -d 2>&1 >/dev/null); then
   fail "docker compose accepted an empty REDIS_PASSWORD"
 fi
 [[ $out == *REDIS_PASSWORD* && $out == *README* ]] ||
@@ -46,7 +46,7 @@ fi
 echo "ok"
 
 echo "== an empty POSTGRES_PASSWORD is refused with a clear message =="
-if out=$(POSTGRES_PASSWORD= docker compose ps -q 2>&1 >/dev/null); then
+if out=$(POSTGRES_PASSWORD= docker compose --dry-run up -d 2>&1 >/dev/null); then
   fail "docker compose accepted an empty POSTGRES_PASSWORD"
 fi
 [[ $out == *POSTGRES_PASSWORD* && $out == *README* ]] ||
