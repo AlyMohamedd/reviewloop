@@ -345,3 +345,10 @@ Running log of what each Milestone 1 ticket did, decisions made, and anything le
 
 - Added the trial results and one posted comment to the README, and corrected the "never run against real services" statements. Numbers are one run per pull request, scored by hand.
 - Observed in the live run: a new head commit got a second comment (the older stays); reopening the same head posted nothing. One comment per head commit is H-05's design; "one comment per PR" would need a ticket to update the earlier comment.
+
+## Milestone 2
+
+### M2-00: plan and tickets
+
+- Added docs/06-plan-m2.md, tickets M2-01 to M2-05 and M2-GA (needs owner), and docs/07-github-app-todo.md.
+- Decisions: records are written after the acknowledgement, so the database cannot threaten the reclaim time, at the price of losing a record in a crash; the API is a separate Python service, not part of the public-facing gateway; `POSTGRES_PASSWORD` is required by Compose, so **existing `.env` files need it added**.

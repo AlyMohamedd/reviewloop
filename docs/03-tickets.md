@@ -195,3 +195,40 @@ Acceptance criteria:
 2. The text says where the reviewer is weak, with the measured numbers.
 3. No secret, token or tunnel address.
 4. Statements in the README that the live path was never run are corrected.
+
+# Milestone 2 tickets (plan: docs/06-plan-m2.md)
+
+## M2-01 Postgres in Compose and migrations
+Acceptance criteria:
+1. A `postgres` service on 127.0.0.1:5432 only, with a named volume and a health check; Compose refuses to run without `POSTGRES_PASSWORD`, which has a placeholder in `.env.example`.
+2. SQL migrations create tables for jobs, reviews and findings; they apply once each and are safe to run from two processes at once.
+3. Tests run against a real disposable Postgres (also in CI).
+Done when: a fresh clone comes up healthy, the tables exist, and the smoke test passes.
+
+## M2-02 The worker records jobs and reviews
+Acceptance criteria:
+1. Every job attempt outcome is recorded: repo, PR, commit, action, status (retrying, completed, skipped, dead), attempts, times, duration, error.
+2. Every review is recorded: reviewer, model, summary, findings, failed and dropped files, posted or dry run.
+3. No diff and no secret is stored; token-like strings are redacted.
+4. Writes happen after the job's outcome is decided; a database that is down or slow never fails, repeats or delays the acknowledgement of a job.
+Done when: a smoke run leaves one completed job with its review in the database.
+
+## M2-03 Read-only API
+Acceptance criteria:
+1. List (newest first, paged), one review with findings, and stats.
+2. Every `/api` request needs the bearer token from `DASHBOARD_TOKEN` (placeholder in `.env.example`); no token configured means everything is refused; other methods than GET are refused.
+3. Queries are parameterised; errors reveal no internals; the port is 127.0.0.1 only.
+Done when: in the running stack the API returns the smoke test's review with the token and 401 without it.
+
+## M2-04 Dashboard
+Acceptance criteria:
+1. Token entry; list of reviews with status; detail with findings and failed or dropped files; simple stats.
+2. Review text is rendered as text only; a wrong token returns to the token entry.
+3. Served by Compose on 127.0.0.1:3000 as a non-root user; component tests run in CI.
+Done when: the dashboard loads from Compose and shows the smoke test's review.
+
+## M2-05 Documentation
+Acceptance criteria: README (run, variables, upgrade note, limitations, roadmap), worker README and spec describe what was built.
+
+## M2-GA GitHub App and login (needs owner)
+Not to be built unattended. Follow docs/07-github-app-todo.md, then write the tickets.
