@@ -11,6 +11,7 @@ import migrate
 from consumer import Consumer, Stop, connect
 from handler import handle_job
 from logs import setup_logging
+from records import Recorder
 from reviewer import ReviewerConfigError, make_reviewer
 
 log = logging.getLogger("worker")
@@ -48,7 +49,11 @@ def main():
     name = f"{socket.gethostname()}-{os.getpid()}"
     log.info("worker started", extra={"consumer": name})
     handler = partial(handle_job, reviewer=reviewer)
-    Consumer(client, handler, name).run(stop)
+    database = migrate.settings()
+    recorder = Recorder(database) if database else None
+    Consumer(client, handler, name, recorder=recorder).run(stop)
+    if recorder:
+        recorder.close()
     client.close()
     log.info("worker stopped")
     return 0

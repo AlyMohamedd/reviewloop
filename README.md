@@ -87,7 +87,7 @@ Inside the Redis container `redis-cli` authenticates by itself. From the host, s
 
 ### Database
 
-Compose also runs PostgreSQL on 127.0.0.1:5432, with its data in the named volume `postgres-data`. The worker creates the tables from [worker/migrations](worker/migrations) at startup, in the background: while the database is down it logs a warning, retries, and keeps processing jobs. Nothing is written to the tables yet (Milestone 2, ticket M2-02).
+Compose also runs PostgreSQL on 127.0.0.1:5432, with its data in the named volume `postgres-data`. The worker creates the tables from [worker/migrations](worker/migrations) at startup, in the background: while the database is down it logs a warning, retries, and keeps processing jobs. The worker records each job and its review there after the job's outcome is decided ([worker/README.md](worker/README.md) says what is kept and when a record can be lost).
 
 **If your `.env` is older than this setting**, add this line to it before any `docker compose` command, which otherwise stops with `required variable POSTGRES_PASSWORD is missing a value`:
 

@@ -2,7 +2,9 @@
 
 The review pipeline: get the diff, review it, then post the comment or, in dry
 run, log it. Returning acknowledges the job; raising leaves it pending, to be
-retried and finally dead-lettered. The consumer already adds delivery_id to every
+retried and finally dead-lettered. What was done is returned (records.Result), and
+a review that could not be used is put on the exception, so that the consumer can
+record either. The consumer already adds delivery_id to every
 log line made while the handler runs. A handler should finish well within the 60
 second reclaim idle time.
 """
@@ -14,6 +16,7 @@ from dataclasses import replace
 
 from comment_poster import find_posted_comment, is_dry_run, publish_review
 from diff_fetcher import API_URL, Diff, fetch_diff
+from records import Result
 from reviewer import ReviewError, ReviewMetadata
 from sample_diff import SAMPLE_DIFF
 
@@ -54,7 +57,7 @@ def handle_job(job, *, reviewer, base_url=API_URL):
             "is acknowledged without a review",
             extra={"repo": job.repo, "pr_number": job.pr_number, "head_sha": job.head_sha,
                    "comment_id": comment_id})
-        return
+        return Result(skipped=True)
     diff = get_diff(job, base_url=base_url)
     # Sizes only: the diff is the repository's source code.
     log.info(
@@ -77,6 +80,15 @@ def handle_job(job, *, reviewer, base_url=API_URL):
                "findings": len(review.findings), "truncated": review.truncated,
                "sample": review.sample, "failed_files": len(review.failed)},
     )
+    try:
+        posted = _publish(job, review, base_url)
+    except Exception as exc:
+        exc.review = review  # for the record of this failed attempt
+        raise
+    return Result(review=review, posted=posted)
+
+
+def _publish(job, review, base_url):
     # Some calls to the model failed: try the whole review again while there is
     # an attempt left, and only then settle for part of it. Nothing is kept
     # between attempts. Files left out by the size cap are not failed calls.
@@ -87,4 +99,4 @@ def handle_job(job, *, reviewer, base_url=API_URL):
             f"partial review on attempt {job.attempt}: {count} "
             f"{'file' if count == 1 else 'files'} not reviewed ({reasons}), so the job is retried")
     # Last, so that the job is acknowledged only once the comment is out.
-    publish_review(job, review, base_url=base_url)
+    return publish_review(job, review, base_url=base_url)

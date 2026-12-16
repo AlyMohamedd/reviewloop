@@ -204,14 +204,15 @@ def format_comment(review, job=None):
 
 
 def publish_review(job, review, *, base_url=API_URL):
-    """Post the review on the pull request, or only log it in dry run."""
+    """Post the review on the pull request, or only log it in dry run. Returns
+    whether it was posted."""
     body = format_comment(review, job)
     details = {"repo": job.repo, "pr_number": job.pr_number, "reviewer": review.reviewer,
                "findings": len(review.findings), "truncated": review.truncated,
                "sample": review.sample, "failed_files": len(review.failed)}
     if is_dry_run():
         log.info(DRY_RUN_MESSAGE, extra={**details, "body": body})
-        return
+        return False
     # A live run never fetches the sample; this holds even if that changes.
     if review.sample:
         raise CommentError("refusing to post a review of the built-in sample diff")
@@ -223,6 +224,7 @@ def publish_review(job, review, *, base_url=API_URL):
     post_comment(job.repo, job.pr_number, body, token, base_url=base_url)
     # The body may quote the diff, so a live run does not log it.
     log.info("review comment posted", extra=details)
+    return True
 
 
 def post_comment(repo, pr_number, body, token, *, base_url=API_URL,
