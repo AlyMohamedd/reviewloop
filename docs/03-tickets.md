@@ -188,6 +188,18 @@ Acceptance criteria:
 
 - Done when: the worker and gateway tests pass with the APIs faked, CI is green, and `scripts/smoke.sh` passes on a fresh clone with the stub.
 
+## G-04 Each service gets only its variables
+`env_file` hands the whole of `.env` to the gateway and worker, so the internet-facing gateway holds tokens, keys and the database password.
+
+Acceptance criteria:
+1. The gateway gets only `WEBHOOK_SECRET`, `REDIS_URL` and `REDIS_PASSWORD`: never `GITHUB_TOKEN`, a model key, `POSTGRES_PASSWORD` or `DASHBOARD_TOKEN`.
+2. No service uses `env_file`; every service lists its variables under `environment`, with the same defaults and behaviour as before, and no variable the code needs is lost.
+3. An automated check, run in CI, parses the compose file and fails if a service gets a variable it does not need (or loses one), or if `env_file` returns. Tests show that it fails on bad compose files.
+4. `.env.example` and the README say which service gets which variable, and that the shell now wins over `.env`.
+5. `scripts/smoke.sh` and `scripts/test-scaffold.sh` work with the new file. `REVIEW_DRY_RUN` stays `true` by default.
+
+- Done when: the worker and gateway tests pass, CI is green, and both scripts pass on a fresh clone with the stub.
+
 ## D-01 README demo from the trial runs
 
 Acceptance criteria:

@@ -1,6 +1,11 @@
 # ReviewLoop (local). Copy .env.example to .env before running:
 #   cp .env.example .env
-# Requires Docker Compose 2.24 or newer (for env_file "required: false").
+# Requires Docker Compose 2.24 or newer.
+#
+# Each service gets only the variables listed under its "environment", taken
+# from your shell or .env; a variable set in the shell wins, even when empty.
+# gateway/internal/composecheck (run by "go test") fails if a service gets more
+# or less than it should, or if env_file comes back.
 #
 # Ports are published on this machine's loopback address only, and Redis requires
 # REDIS_PASSWORD; Postgres requires POSTGRES_PASSWORD. Compose commands fail
@@ -73,14 +78,11 @@ services:
 
   gateway:
     build: ./gateway
-    env_file:
-      - path: .env
-        required: false
+    # The only public-facing service: no token, model key or database password.
     environment:
+      WEBHOOK_SECRET: ${WEBHOOK_SECRET:-}
       REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
       REDIS_PASSWORD: *redis-password
-      # The only public-facing service has no use for the API's token.
-      DASHBOARD_TOKEN: ""
     ports:
       - "127.0.0.1:8080:8080"
     healthcheck:
@@ -98,14 +100,20 @@ services:
     # A job that takes the process down is retried after the restart, and is
     # dead-lettered once its attempts are used up.
     restart: unless-stopped
-    env_file:
-      - path: .env
-        required: false
     environment:
       REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
       REDIS_PASSWORD: *redis-password
+      GITHUB_TOKEN: ${GITHUB_TOKEN:-}
+      REVIEW_PROVIDER: ${REVIEW_PROVIDER:-}
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      GEMINI_MODEL: ${GEMINI_MODEL:-}
+      REVIEW_DRY_RUN: ${REVIEW_DRY_RUN:-true}
       POSTGRES_PASSWORD: *postgres-password
       POSTGRES_HOST: ${POSTGRES_HOST:-postgres}
+      POSTGRES_PORT: ${POSTGRES_PORT:-}
+      POSTGRES_USER: ${POSTGRES_USER:-}
+      POSTGRES_DB: ${POSTGRES_DB:-}
     depends_on:
       redis:
         condition: service_healthy
@@ -115,7 +123,6 @@ services:
         condition: service_started
 
   # The read-only API over the records: the worker's image with another command.
-  # It gets only what it needs, not the whole of .env.
   api:
     build: ./worker
     command: ["python", "api.py"]
