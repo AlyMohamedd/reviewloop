@@ -12,7 +12,7 @@ bash scripts/smoke.sh
 
 It needs Docker with Compose 2.24 or newer, curl, and openssl or Python 3.
 
-The stack's configuration (`.env`) must have:
+The stack's configuration (`.env`, or your shell, which [wins over it](../README.md#which-service-gets-which-variable)) must have:
 
 | Variable | Value |
 |---|---|

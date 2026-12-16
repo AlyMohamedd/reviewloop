@@ -73,6 +73,25 @@ docker compose logs -f gateway worker   # Ctrl+C stops following; also: api, das
 
 Right after `up`, the first `curl` may need a few seconds before the gateway answers.
 
+### Which service gets which variable
+
+`docker-compose.yml` names the variables of each service; no container receives the whole of `.env`.
+
+| Service | Variables |
+|---|---|
+| `gateway` (faces the internet) | `WEBHOOK_SECRET`, `REDIS_URL`, `REDIS_PASSWORD` |
+| `worker` | `REDIS_URL`, `REDIS_PASSWORD`, `GITHUB_TOKEN`, `REVIEW_PROVIDER`, `ANTHROPIC_API_KEY`, `GEMINI_API_KEY`, `GEMINI_MODEL`, `REVIEW_DRY_RUN`, `POSTGRES_PASSWORD`, `POSTGRES_HOST`, `POSTGRES_PORT`, `POSTGRES_USER`, `POSTGRES_DB` |
+| `api` | `DASHBOARD_TOKEN`, `POSTGRES_PASSWORD`, `POSTGRES_HOST`, `POSTGRES_PORT`, `POSTGRES_USER`, `POSTGRES_DB` |
+| `redis` | `REDIS_PASSWORD` (as `REDISCLI_AUTH`) |
+| `postgres` | `POSTGRES_PASSWORD`, `POSTGRES_USER`, `POSTGRES_DB` |
+| `dashboard` | none |
+
+**Your shell now wins over `.env` for all of these.** A variable exported in the shell that runs `docker compose` is used instead of the line in `.env`, even when it is empty. Check for leftovers, especially `GITHUB_TOKEN`, `ANTHROPIC_API_KEY` and `GEMINI_API_KEY`, which other tools often export: an exported `ANTHROPIC_API_KEY` makes the worker call Claude (unless `REVIEW_PROVIDER` says otherwise), and an exported `GITHUB_TOKEN` is used to read pull requests. `unset NAME` (PowerShell: `Remove-Item Env:NAME`) returns to `.env`.
+
+**Other variables reach no container.** If you relied on adding one to `.env` (for example `HTTPS_PROXY` for the worker), name it under that service's `environment` in a `docker-compose.override.yml`.
+
+A test (`go test ./...` in `gateway/`, also in CI) fails if a service in `docker-compose.yml` gets a variable not in this table, loses one, or uses `env_file`. It does not check an override file of your own.
+
 ### Upgrading from Milestone 1
 
 **Add `POSTGRES_PASSWORD` to an existing `.env` first.** Until you do, every `docker compose` command in this folder, including `ps`, `logs` and `down`, fails with `required variable POSTGRES_PASSWORD is missing a value`.
@@ -128,7 +147,7 @@ Compose also runs PostgreSQL on 127.0.0.1:5432, with its data in the named volum
 POSTGRES_PASSWORD=<a password of your choice>
 ~~~
 
-The quoting rules under [Redis password](#redis-password) apply. **Postgres reads the password only when it creates the volume.** Changing it in `.env` later does not change it in the database, and the worker is then refused. Change it in both places (`docker compose exec postgres psql -U reviewloop -c '\password'`, then `.env` and `docker compose up -d`), or erase the data with `docker compose down -v`, which erases Redis too. `POSTGRES_USER` and `POSTGRES_DB` likewise take effect only on a new volume. The password is in the environment of the `postgres`, `worker` and `api` containers, and of the `gateway`, which receives all of `.env`. Anyone who can use Docker here can read it; it is not in their commands or process arguments.
+The quoting rules under [Redis password](#redis-password) apply. **Postgres reads the password only when it creates the volume.** Changing it in `.env` later does not change it in the database, and the worker is then refused. Change it in both places (`docker compose exec postgres psql -U reviewloop -c '\password'`, then `.env` and `docker compose up -d`), or erase the data with `docker compose down -v`, which erases Redis too. `POSTGRES_USER` and `POSTGRES_DB` likewise take effect only on a new volume. The password is in the environment of the `postgres`, `worker` and `api` containers. Anyone who can use Docker here can read it; it is not in their commands or process arguments.
 
 The `api` service reads these records, and also applies the migrations at startup.
 
@@ -354,7 +373,7 @@ The component tests use a fake `fetch`; they do not call the API.
 ### Scripts and CI
 
 - `bash scripts/test-scaffold.sh` checks that the stack starts, that its ports are bound to 127.0.0.1 only, that Compose requires both passwords and that Redis refuses commands without one. It does not test the database password, the API token or the dashboard page. It uses your `.env` (a throwaway password if there is none) and ends with `docker compose down`.
-- `bash scripts/test-smoke.sh` tests the smoke script against its own Compose project. Stop your stack first. It was last run when PostgreSQL was added (M2-01), before the records, API and dashboard. It leaves that project's volumes behind.
+- `bash scripts/test-smoke.sh` tests the smoke script against its own Compose project. Stop your stack first. It last passed with G-04. It leaves that project's volumes behind.
 - `bash scripts/test-durability.sh` checks that jobs, dedupe keys and dead letters survive `down`/`up` and a killed Redis. It takes about two and a half minutes. It builds and runs its own, newly named Compose project, refuses a live or tokened worker like the smoke test, and at the end removes that project and its volume (`down -v`). Your stack and volume are not touched, but stop the stack first: the ports are the same. **It has not been run since PostgreSQL was added.**
 - [CI](.github/workflows/ci.yml) runs on every push and pull request: it builds, vets and tests the gateway, runs the worker tests with Redis and PostgreSQL, and tests, type checks and builds the dashboard. It does not build the Docker images or run these scripts.
 
@@ -500,7 +519,7 @@ These are known and not fixed. Details are in [docs/PROGRESS.md](docs/PROGRESS.m
 
 - Compose publishes its five ports on 127.0.0.1 only. Any user or program on this machine can still connect to them; Redis then asks for the [password](#redis-password), which protects little while it is the example value. [Docker's documentation](https://docs.docker.com/engine/network/port-publishing/) warns that on Linux with Docker Engine older than 28.0, hosts on the same network segment can still reach ports published on localhost.
 - The API and dashboard have one shared token, no user accounts, no TLS and no limit on wrong guesses: use a long random token. The API serves at most 16 connections at once, so a local program can keep others out. Records hold repository names and review text, which can quote code.
-- The gateway and worker receive all of `.env`, so the internet-facing gateway also holds `GITHUB_TOKEN`, the model keys and `POSTGRES_PASSWORD`, which it does not use (`DASHBOARD_TOKEN` is blanked for it).
+- Each container holds [only its own variables](#which-service-gets-which-variable), but in plain text: whoever can use Docker on the machine can read them. The internet-facing gateway holds the webhook secret and the Redis password, which gives full access to the queue.
 - Do not expose ports 3000, 8081 or 5432 through a tunnel; only the gateway (8080) is meant to be reachable.
 - Redis connections are not encrypted, there is one password with full access (no per-service users), and whoever can use Docker on the machine can [read it](#redis-password).
 - The gateway accepts up to 25 MiB per request before it can check the signature, but the memory held by request bodies is capped at 128 MiB in total and a request over the cap is refused with 503 ([Gateway limits](#design-decisions)). Still open: there is **no per-IP rate limit**, **no limit on the number of connections** (each costs a few KiB, and slow ones are cut off after 10 seconds), headers are not counted in the budget, a signed request can briefly take about twice its size, and the container's memory can stay above the budget for a while after a burst. A legitimate webhook refused while large uploads fill the budget is lost, as GitHub does not redeliver. It serves plain HTTP.
