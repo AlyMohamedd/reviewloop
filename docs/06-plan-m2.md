@@ -19,4 +19,6 @@ Scope: PostgreSQL in Compose, a record of every job and review, a read-only REST
 | Endpoints | `GET /api/reviews?limit=&before=`, `GET /api/reviews/{id}`, `GET /api/stats`, `GET /healthz` (no token) |
 | Dashboard | React and TypeScript built with Vite, served by unprivileged nginx on 127.0.0.1:3000, which forwards `/api` to the API. The token is typed in and kept in `sessionStorage`. All review text is rendered as text, never as HTML |
 
+The API's JSON shapes, limits and errors are in [worker/README.md](../worker/README.md#api). A review's id there is its job's id, so that jobs without a review are listed too. The public placeholder `DASHBOARD_TOKEN` of `.env.example` (anything starting `change-me`) counts as no token.
+
 Not included: GitHub login, multiple users, editing or re-running reviews, retention or backups.

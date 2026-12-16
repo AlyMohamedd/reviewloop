@@ -32,7 +32,7 @@ def clean_environment(monkeypatch):
                  "NETRC",
                  "REDIS_URL", "REDIS_PASSWORD",
                  "POSTGRES_PASSWORD", "POSTGRES_HOST", "POSTGRES_PORT", "POSTGRES_USER",
-                 "POSTGRES_DB"):
+                 "POSTGRES_DB", "DASHBOARD_TOKEN"):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("NO_PROXY", "127.0.0.1,localhost")
 

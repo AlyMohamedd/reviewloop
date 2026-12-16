@@ -152,12 +152,15 @@ RETURNING id
 
 # A posted review is what is on GitHub: only another posted one replaces it.
 _UPSERT_REVIEW = """
-INSERT INTO reviews (job_id, reviewer, model, summary, failed_files, dropped_files, posted)
-VALUES (%s, %s, %s, %s, %s, %s, %s)
+INSERT INTO reviews (job_id, reviewer, model, summary, failed_files, dropped_files, posted,
+                     sample, truncated, dropped_count, more_dropped)
+VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
 ON CONFLICT (job_id) DO UPDATE SET
     reviewer = EXCLUDED.reviewer, model = EXCLUDED.model, summary = EXCLUDED.summary,
     failed_files = EXCLUDED.failed_files, dropped_files = EXCLUDED.dropped_files,
-    posted = EXCLUDED.posted, created_at = now()
+    posted = EXCLUDED.posted, sample = EXCLUDED.sample, truncated = EXCLUDED.truncated,
+    dropped_count = EXCLUDED.dropped_count, more_dropped = EXCLUDED.more_dropped,
+    created_at = now()
 WHERE NOT reviews.posted OR EXCLUDED.posted
 RETURNING id
 """
@@ -167,8 +170,8 @@ def write_record(params, record):
     """Write one record in one transaction."""
     try:
         _write(params, record)
-    except psycopg.errors.UndefinedTable:
-        # A job that finished before the startup thread had made the tables.
+    except (psycopg.errors.UndefinedTable, psycopg.errors.UndefinedColumn):
+        # A job that finished before the startup thread had migrated.
         migrate.migrate_once(params)
         _write(params, record)
 
@@ -193,7 +196,8 @@ def _write_review(conn, job_id, review, posted):
     row = conn.execute(_UPSERT_REVIEW, [
         job_id, _clean(review.reviewer), _clean(review.model or None), _clean(review.summary),
         [_clean(f"{name} ({why})") for name, why in review.failed],
-        [_clean(name) for name in review.omitted], posted]).fetchone()
+        [_clean(name) for name in review.omitted], posted, review.sample, review.truncated,
+        min(max(review.omitted_files, len(review.omitted)), _MAX_INT), review.unread]).fetchone()
     if row is None:
         return
     conn.execute("DELETE FROM findings WHERE review_id = %s", [row[0]])

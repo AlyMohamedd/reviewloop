@@ -186,6 +186,30 @@ def test_a_record_that_arrives_before_the_migrations_applies_them(database):  # 
     assert jobs(database) == [("d-1", "completed", 1, None)]
 
 
+def test_what_was_not_reviewed_is_marked(db):
+    flags = "SELECT sample, truncated, dropped_count, more_dropped FROM reviews"
+    write(db, record("retrying", review=review(
+        sample=True, truncated=True, omitted=("a",), omitted_files=4, unread=True)))
+    assert query(db, flags) == [(True, True, 4, True)]
+
+    write(db, record(attempts=2, review=review(omitted=("a", "b"))))
+    assert query(db, flags) == [(False, False, 2, False)]
+
+
+def test_a_missing_column_is_migrated_and_the_write_repeated(database):  # noqa: F811
+    old = database
+    with psycopg.connect(old, autocommit=True) as conn:
+        first = (records.migrate.MIGRATIONS / "001_records.sql").read_text("utf-8")
+        conn.execute("CREATE TABLE schema_migrations (version text PRIMARY KEY,"
+                     " applied_at timestamptz NOT NULL DEFAULT now())")
+        conn.execute(first)
+        conn.execute("INSERT INTO schema_migrations (version) VALUES ('001_records.sql')")
+
+    write(old, record(review=review(sample=True)))
+
+    assert query(old, "SELECT sample FROM reviews") == [(True,)]
+
+
 def test_retries_update_one_row(db):
     write(db, record("retrying", attempts=1, error="boom", review=review(summary="partial")))
     write(db, record("retrying", attempts=2, error="boom again"))
