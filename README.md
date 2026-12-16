@@ -373,7 +373,7 @@ The component tests use a fake `fetch`; they do not call the API.
 ### Scripts and CI
 
 - `bash scripts/test-scaffold.sh` checks that the stack starts, that its ports are bound to 127.0.0.1 only, that Compose requires both passwords and that Redis refuses commands without one. It does not test the database password, the API token or the dashboard page. It uses your `.env` (a throwaway password if there is none) and ends with `docker compose down`.
-- `bash scripts/test-smoke.sh` tests the smoke script against its own Compose project. Stop your stack first. It was last run when PostgreSQL was added (M2-01), before the records, API and dashboard. It leaves that project's volumes behind.
+- `bash scripts/test-smoke.sh` tests the smoke script against its own Compose project. Stop your stack first. It last passed with G-04. It leaves that project's volumes behind.
 - `bash scripts/test-durability.sh` checks that jobs, dedupe keys and dead letters survive `down`/`up` and a killed Redis. It takes about two and a half minutes. It builds and runs its own, newly named Compose project, refuses a live or tokened worker like the smoke test, and at the end removes that project and its volume (`down -v`). Your stack and volume are not touched, but stop the stack first: the ports are the same. **It has not been run since PostgreSQL was added.**
 - [CI](.github/workflows/ci.yml) runs on every push and pull request: it builds, vets and tests the gateway, runs the worker tests with Redis and PostgreSQL, and tests, type checks and builds the dashboard. It does not build the Docker images or run these scripts.
 
