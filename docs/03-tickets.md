@@ -187,3 +187,11 @@ Acceptance criteria:
 5. `gateway/limits_test.go` is formatted with gofmt (formatting only), and the Go tests still pass.
 
 - Done when: the worker and gateway tests pass with the APIs faked, CI is green, and `scripts/smoke.sh` passes on a fresh clone with the stub.
+
+## D-01 README demo from the trial runs
+
+Acceptance criteria:
+1. The Demo section has a table of the three trial pull requests (time, findings, found and missed) and one real posted comment, from the test repository only.
+2. The text says where the reviewer is weak, with the measured numbers.
+3. No secret, token or tunnel address.
+4. Statements in the README that the live path was never run are corrected.

@@ -4,9 +4,9 @@
 
 An AI pull-request review service. It receives GitHub pull-request webhooks, queues the work, has Claude review each diff, and posts the review back to the pull request.
 
-**Status:** Milestone 1 complete. The whole path runs locally in Docker Compose with a stub reviewer, a built-in sample diff and dry-run mode. The live paths (real GitHub webhooks, the GitHub API and the Claude API) are **only tested against mocks and have never been run against the real services**. The next step is writing the Milestone 2 spec, which does not exist yet.
+**Status:** Milestone 1 complete. The path has been run with real GitHub webhooks, the GitHub API and Gemini on a test repository ([results](#demo)). The Claude reviewer is **only tested against mocks and has never been run against the real API**.
 
-Contents: [Quick start](#quick-start) · [Redis password](#redis-password) · [Data and durability](#data-and-durability) · [Demo](#demo) · [Tests](#tests) · [Architecture](#architecture) · [Design decisions](#design-decisions) · [Providers](#reviewer-providers) · [Real GitHub](#connecting-a-real-github-repository-untested) · [Dead letters](#dead-letters) · [Known limitations](#known-limitations)
+Contents: [Quick start](#quick-start) · [Redis password](#redis-password) · [Data and durability](#data-and-durability) · [Demo](#demo) · [Tests](#tests) · [Architecture](#architecture) · [Design decisions](#design-decisions) · [Providers](#reviewer-providers) · [Real GitHub](#connecting-a-real-github-repository) · [Dead letters](#dead-letters) · [Known limitations](#known-limitations)
 
 ## Quick start
 
@@ -147,6 +147,59 @@ This cannot be undone and discards the queue, the dead letters and the dedupe ke
 | `NAME=value command` | `$env:NAME = "value"`, then the command, then `Remove-Item Env:NAME` |
 
 ## Demo
+
+### Trial on a test repository
+
+Three pull requests with deliberately planted bugs, on a throwaway repository, delivered by real GitHub webhooks through a tunnel and reviewed by `gemini-3.5-flash-lite` (2026-12-16). **One run per pull request, scored by hand**, so treat the numbers as a first measurement, not a benchmark.
+
+| Pull request | Queued to done | Findings | Planted bugs found | Missed |
+|---|---|---|---|---|
+| Small inventory tool (2 files) | 8.9 s | 5 | 4 of 4 | none |
+| Shop service (6 files, 9 KB) | 67 s, including one retry after Gemini answered 503 | 20 | 14 of 18 | a discount not divided by 100, predictable session tokens, a login crash on an unknown email, a cleanup that deletes the wrong files |
+| Generated catalog (over the 200 KB cap) | 5.7 s | 3 | 2 of 2 in the reviewed files | 2 more were in files the cap left out, which the comment names |
+
+It found the planted injection, `eval`, `pickle`, path traversal and authorisation bugs: 9 of 10 security bugs across the three, missing only the predictable tokens. **It is weaker on logic bugs, especially in larger changes**: on the 18-bug pull request it missed 3 logic bugs, and before large diffs were split into several calls it found only 6 of the 18. No finding was judged a false positive. Do not read a quiet review as a clean one.
+
+One comment exactly as posted (small inventory tool, live run, first three of its five findings):
+
+````markdown
+## ReviewLoop review
+
+Review by Gemini (gemini-3.5-flash-lite). It is automated, can be wrong and does not replace a human review.
+
+```text
+The PR adds a SQLite inventory tool with a potential SQL injection vulnerability,
+off-by-one errors in list slicing, missing error handling for missing items and
+command-line arguments, and potential resource leaks.
+```
+
+### Findings (5)
+
+**1. error** in `inventory.py`, line 19
+
+```text
+SQL injection vulnerability: string concatenation is used to build the query instead of
+parameterized queries.
+```
+
+**2. warning** in `inventory.py`, line 30
+
+```text
+Off-by-one error: the loop range `range(len(rows) - n, len(rows) - 1)` misses the last
+item and can cause IndexError if `n` is larger than the number of rows.
+```
+
+**3. warning** in `inventory.py`, line 24
+
+```text
+Missing error handling: `find_item` can return None if the item is not found, causing a
+TypeError when accessing indices in `item_value`.
+```
+````
+
+A push gives the pull request a new head commit, which gets its own comment; the older one stays. Reopening without a new commit posts nothing.
+
+### Without any accounts
 
 A signed webhook becoming a review, captured from the stack started as above (Git Bash, with the example secret). The lines starting with `$` are the commands; the output is trimmed, with `...` marking removed fields.
 
@@ -292,14 +345,14 @@ An HTTP 429 (rate limit or quota), a 5xx or a network error fails that call at o
 
 **Free Gemini tier and privacy.** On Google's free tier ("unpaid services"), Google may use submitted prompts and responses to improve its products and machine learning, and human reviewers may read them (Google's Gemini API terms, effective 2026-03-23, and the pricing page's "used to improve our products" row: yes for free, no for paid). The diff is your source code, so **use a Gemini key only on public or throwaway repositories.** Dry run does not help: with `GEMINI_API_KEY` set and `REVIEW_PROVIDER=gemini`, every diff is still sent to Google, and with a `GITHUB_TOKEN` that is the real pull request's diff.
 
-## Connecting a real GitHub repository (untested)
+## Connecting a real GitHub repository
 
-> **Never tested.** None of this has been run against real GitHub, the real Anthropic API or the real Gemini API. The code is tested only against mocks, and these steps follow GitHub's documentation. Try it on a test repository.
+> **Lightly tested.** This has been run on one test repository with real GitHub, the Gemini API and a `cloudflared` quick tunnel. The Anthropic API has never been called. Try it on a test repository first.
 
 Milestone 1 uses a repository webhook and a personal access token, not a GitHub App.
 
 1. **Secret.** Generate one (`openssl rand -hex 32`) and set it as `WEBHOOK_SECRET` in `.env`. Never keep `change-me` on a reachable gateway. Replace the example `REDIS_PASSWORD` as well.
-2. **Public URL.** GitHub cannot reach your machine's loopback address. Run a tunnel **on the same machine** in front of it, for example `ngrok http 127.0.0.1:8080` or `cloudflared tunnel --url http://127.0.0.1:8080` (neither was tried). A tunnel running in another container or machine cannot connect. This exposes the gateway to the internet: read [Known limitations](#known-limitations), run it only while testing, and never expose port 6379.
+2. **Public URL.** GitHub cannot reach your machine's loopback address. Run a tunnel **on the same machine** in front of it, for example `ngrok http 127.0.0.1:8080` or `cloudflared tunnel --url http://127.0.0.1:8080` (only `cloudflared` was tried). A tunnel running in another container or machine cannot connect. This exposes the gateway to the internet: read [Known limitations](#known-limitations), run it only while testing, and never expose port 6379.
 3. **Token.** Create a fine-grained personal access token limited to the test repository, with **Pull requests: Read and write** and **Contents: Read-only**. Set it as `GITHUB_TOKEN`. Pull requests: Read lets the worker list existing comments (to avoid a second comment for the same commit), and the token must be allowed to call `GET /user`, which a fine-grained personal access token can (no permission needed). The comments are attributed to the token's account, and that account's earlier comments are what the worker recognises. Without `GET /user` (a GitHub App token, for example) the duplicate check is off.
 4. **Claude or Gemini (optional).** Set `ANTHROPIC_API_KEY` for Claude (one job can make up to 6 billed requests if it keeps failing), or `REVIEW_PROVIDER=gemini` and `GEMINI_API_KEY` for Gemini (up to 16 requests per attempt and 48 per job for a large diff that keeps failing). **A free Gemini key may let Google use your prompts to improve its products and have people read them: use it only on public or throwaway repositories, and note that the dry run in step 6 already sends the diff to Google.** See [Reviewer providers](#reviewer-providers). Without a key, a live run posts a comment marked as a stub review.
 5. **Webhook.** In the repository, open Settings, Webhooks, Add webhook:
@@ -367,7 +420,7 @@ These are known and not fixed in Milestone 1. Details are in [docs/PROGRESS.md](
 **Reviews**
 
 - A job has 40 seconds to fetch the diff and get the review. **A large diff may need longer with Claude**, and then fails 3 times and is dead-lettered; with Gemini, the calls that did not finish are named in a partial comment. Real latency has hardly been measured. Posting can take about 10 seconds more (longer if DNS or GitHub's response headers are very slow), and a slow Redis another 5 for the acknowledgement, so the bounded worst case is about 57.5 seconds, under the 60 second reclaim time.
-- **Gemini reviews a larger diff in up to 8 separate calls.** A bug that needs two files to be seen can be missed, a finding repeated in different words appears twice, and the summary is the calls' summaries, each cut short. A large pull request can use up a free tier's per-minute request limit. A review with failed calls (a 429, a 503, a timeout) is retried, which uses more quota and delays the comment by about two minutes if it stays partial; a partial review is posted only on the last attempt. Review quality has not been measured again since this change.
+- **Gemini reviews a larger diff in up to 8 separate calls.** A bug that needs two files to be seen can be missed, a finding repeated in different words appears twice, and the summary is the calls' summaries, each cut short. A large pull request can use up a free tier's per-minute request limit. A review with failed calls (a 429, a 503, a timeout) is retried, which uses more quota and delays the comment by about two minutes if it stays partial; a partial review is posted only on the last attempt. Review quality has been measured once since this change ([Demo](#demo)).
 - Rate limits that outlast the 3 attempts (about two minutes) dead-letter the job. Each attempt reviews again, and a review that could not be posted is not kept.
 - Diffs are cut to 200 KB by leaving out whole files; the comment names them (up to 30, then "and N more"; beyond 10 MiB of diff the rest is not read, and the comment says so). GitHub may refuse very large diffs altogether, and the job is then dead-lettered.
 - The worker reviews the pull request's current diff, which may be newer than the commit that triggered the job.
@@ -376,7 +429,7 @@ These are known and not fixed in Milestone 1. Details are in [docs/PROGRESS.md](
 
 **Not verified**
 
-- Anything against real GitHub, the real Anthropic API or the real Gemini API, including review quality. The Gemini reviewer was written from Google's documentation and tested only against a local mock server.
+- Anything against the real Anthropic API. Gemini and GitHub have only had the short trial in [Demo](#demo): one repository, one model, one run per pull request.
 - A native Linux Docker engine, latency under concurrent load, and Docker restarting a crashed worker.
 
 ## How this project is built
