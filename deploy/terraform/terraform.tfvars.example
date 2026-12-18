@@ -1,0 +1,24 @@
+# Copy to a file OUTSIDE this repository, fill in, and use it with -var-file.
+# Secrets are better given as environment variables: TF_VAR_webhook_secret=...
+# Nothing below is a real value.
+
+kubeconfig_path = "~/.kube/config"
+kube_context    = "my-cluster"
+
+image_registry = "ghcr.io/your-account"
+image_tag      = "v0.1.0"
+
+ingress_host            = "reviewloop.example.com"
+ingress_class_name      = "nginx"
+ingress_tls_secret_name = "reviewloop-tls"
+
+review_dry_run  = "true"
+review_provider = "stub"
+
+github_app_id            = "123456"
+dashboard_allowed_logins = "your-github-login"
+
+# webhook_secret         = "..."   # openssl rand -hex 32
+# redis_password         = "..."
+# postgres_password      = "..."
+# github_app_private_key = "..."   # the contents of the .pem file
