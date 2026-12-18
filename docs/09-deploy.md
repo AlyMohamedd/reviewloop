@@ -59,7 +59,7 @@ Follow [07-github-app-todo.md](07-github-app-todo.md) with these differences:
 - **Webhook URL:** `https://<ingress_host>/webhooks/github`.
 - **Webhook secret:** the value you will give Terraform as `webhook_secret` (`openssl rand -hex 32`).
 - **Callback URL** (dashboard login): the dashboard has no public address. Use `http://127.0.0.1:3000/auth/callback` and open the dashboard with `kubectl -n reviewloop port-forward svc/dashboard 3000:3000`, then `http://127.0.0.1:3000`.
-- Keep the private key **outside the repository**. You can hand it to Terraform (`github_app_private_key`, which puts it in the state) or add it to the Secret by hand (recommended): `kubectl -n reviewloop create secret generic ...` is not enough because Terraform owns the Secret; instead leave the variable empty, and after the apply run `kubectl -n reviewloop patch secret reviewloop-secrets --type merge -p "{\"stringData\":{\"github-app.pem\":\"$(cat key.pem)\"}}"` from a shell where you can see the file, and set `github_app_id` so the worker mounts it. (Terraform will want to remove the key on the next apply; set the variable then.)
+- Keep the private key **outside the repository**. The simplest route: give Terraform the key and the app ID (`github_app_private_key` read from a file with `TF_VAR_github_app_private_key="$(cat /path/key.pem)"`, and `github_app_id`), and protect the state (step 9), because the key is stored there. The worker then mounts it read-only at `/run/secrets/github-app.pem`. Leaving both empty makes the worker use `github_token` instead, which is not recommended for more than a trial.
 
 **Cost:** free.
 

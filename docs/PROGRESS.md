@@ -507,3 +507,7 @@ Running log of what each Milestone 1 ticket did, decisions made, and anything le
 - Done: `docs/09-deploy.md`: eleven numbered steps (cloud account, cluster, network plugin, ingress controller, domain, TLS, images and the release tag, GitHub App with the Kubernetes differences, `terraform apply`, check in dry run, go live), each with what it needs and a rough cost; running it (updates, no backups configured, single-replica data stores, how to stop the bill); what was not verified. README: roadmap row for M3, docs table, a short Milestone 3 section. Prices are marked as unchecked estimates.
 - Decisions: (1) Autoscaling on queue depth, named in the first roadmap, moves to Milestone 4 with the metrics stack (plan 08, "Not in this milestone"). (2) The key-by-hand route for the GitHub App in docs/09 step 8 is clumsy because Terraform owns the Secret; the simplest honest path is to give `github_app_private_key` to Terraform and protect the state, and the doc says both. (3) The kind test is not in CI (it needs a kind installation and several minutes); run it by hand.
 - Not verified: every cloud step in the document.
+
+## M3-09 follow-up: GitHub App key route in docs/09
+
+- The first text of step 8 described patching the Secret by hand, which Terraform would undo on the next apply. It now says: give Terraform the key (from a file, through `TF_VAR_github_app_private_key`) and the app ID, and protect the state. Docs only.
