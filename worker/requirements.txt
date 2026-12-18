@@ -1,4 +1,7 @@
 anthropic==2.15.0
+# GitHub App authentication (github_auth.py): RS256 signing of the app's JWT.
+cryptography==51.0.1
+PyJWT==2.15.1
 jsonschema==4.26.0
 psycopg[binary]==3.3.10
 pytest==9.2.0

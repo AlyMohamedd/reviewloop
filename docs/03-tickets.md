@@ -269,5 +269,21 @@ Done when: the dashboard loads from Compose and shows the smoke test's review.
 ## M2-05 Documentation
 Acceptance criteria: README (run, variables, upgrade note, limitations, roadmap), worker README and spec describe what was built.
 
-## M2-GA GitHub App and login (needs owner)
-Not to be built unattended. Follow docs/07-github-app-todo.md, then write the tickets.
+## M2-GA GitHub App and login
+The owner registered the app (docs/07-github-app-todo.md). Split in two tickets.
+
+### M2-GA-1: GitHub App authentication in the worker
+Acceptance criteria:
+- The worker signs an RS256 JWT (iat a minute in the past, exp within 9 minutes, iss `GITHUB_APP_ID`) with the key mounted read-only at a fixed path in the worker container only, exchanges it for an installation token, caches it until shortly before it expires (thread-safe, injectable clock) and uses it for the diff, the comment lookup, the post and the update, refreshing once on a 401.
+- The installation ID comes from the job (`installation_id`, copied by the gateway from `installation.id`, optional, a positive integer, absent for repository webhooks) or, when absent, from `GET /repos/{owner}/{repo}/installation`.
+- `GITHUB_TOKEN` mode keeps working when the app variables are unset; with both set the app wins; a half-configured app (an ID without a readable key, a key without an ID) stops the worker at startup with a clear message, never a silent fallback. No key, JWT or token in logs, errors or records.
+- The duplicate check recognises the app's own comment by the marker and the author `<slug>[bot]` (slug from `GET /app`, cached), not by `GET /user`; G-05's update in place, the PATCH/404 fallback and the 60 second reclaim invariant are unchanged (all authentication steps counted, a warm worker adds none).
+- Compose: the key mounted read-only into the worker only, working with `GITHUB_APP_PRIVATE_KEY_PATH` unset (committed empty placeholder) and with a Windows path; `GITHUB_APP_ID` to the worker only; the compose secret-leak check enforces this, and already refuses the login variables (client ID, client secret, `SESSION_SECRET`, `DASHBOARD_ALLOWED_LOGINS`) on every service but the api.
+- Tests with fakes (throwaway RSA key): JWT shape and expiry, both installation lookups, caching, refresh, 401, duplicate check with an app token (another bot's or a user's comment ignored), startup failure, fallback, app wins, redaction. Docs: README, worker README, spec, docs/07.
+- Done when: tests are green, and in a fresh clone `scripts/smoke.sh` passes with the placeholder setup (no key).
+
+### M2-GA-2: dashboard login with GitHub (not built)
+Acceptance criteria:
+- The API reads `GITHUB_APP_CLIENT_ID`, `GITHUB_APP_CLIENT_SECRET`, `SESSION_SECRET` and `DASHBOARD_ALLOWED_LOGINS` (only the api service gets them; extend `composecheck.Allowed["api"]`), runs the OAuth web flow (callback `http://127.0.0.1:3000/auth/callback`), and signs in only the allowed logins, with a signed, HttpOnly session cookie.
+- `DASHBOARD_TOKEN` is replaced or kept only as an explicit fallback; all `/api` routes need a session; the dashboard page gets a login button.
+- Tests with a fake GitHub; README and docs updated.

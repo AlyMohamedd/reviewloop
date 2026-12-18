@@ -104,6 +104,8 @@ services:
       REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
       REDIS_PASSWORD: *redis-password
       GITHUB_TOKEN: ${GITHUB_TOKEN:-}
+      # GitHub App (M2-GA-1). With a key, the app wins over GITHUB_TOKEN.
+      GITHUB_APP_ID: ${GITHUB_APP_ID:-}
       REVIEW_PROVIDER: ${REVIEW_PROVIDER:-}
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
       GEMINI_API_KEY: ${GEMINI_API_KEY:-}
@@ -114,6 +116,18 @@ services:
       POSTGRES_PORT: ${POSTGRES_PORT:-}
       POSTGRES_USER: ${POSTGRES_USER:-}
       POSTGRES_DB: ${POSTGRES_DB:-}
+    volumes:
+      # The GitHub App's private key: read-only, in this service only, at a fixed
+      # path. Without GITHUB_APP_PRIVATE_KEY_PATH the committed empty file is
+      # mounted, which means "no key". The long syntax keeps a Windows path such
+      # as C:/Users/me/key.pem from being split at its colon, and create_host_path
+      # makes a wrong path an error instead of a directory made on your disk.
+      - type: bind
+        source: ${GITHUB_APP_PRIVATE_KEY_PATH:-./secrets/github-app-key-placeholder.pem}
+        target: /run/secrets/github-app.pem
+        read_only: true
+        bind:
+          create_host_path: false
     depends_on:
       redis:
         condition: service_healthy

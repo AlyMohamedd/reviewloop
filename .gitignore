@@ -26,3 +26,7 @@ worker/.venv/
 # Dashboard
 dashboard/node_modules/
 dashboard/dist/
+
+# GitHub App private keys (the empty placeholder stays tracked)
+*.pem
+!secrets/github-app-key-placeholder.pem

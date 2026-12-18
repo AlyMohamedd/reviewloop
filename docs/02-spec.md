@@ -44,14 +44,17 @@ Stream entries have one field, "payload", holding JSON:
   "pr_number": 42,
   "head_sha": "40-char sha",
   "action": "opened",
-  "enqueued_at": "2026-12-01T15:04:05Z"
+  "enqueued_at": "2026-12-01T15:04:05Z",
+  "installation_id": 98765
 }
 ~~~
+
+`installation_id` is optional (ticket M2-GA-1). The gateway copies `installation.id` from the webhook payload when the webhook was delivered to a GitHub App, and leaves the field out otherwise (a repository webhook has no installation). A webhook whose `installation` is present but has no positive integer `id` is rejected as malformed. The worker validates the field the same way (a positive integer, or absent; anything else makes the entry invalid). Without it, the worker asks GitHub for the repository's installation.
 
 ## Worker behavior
 
 1. Join consumer group "reviewers" on "reviews:jobs" (create it if missing) and read with XREADGROUP.
-2. Fetch the pull-request diff from the GitHub REST API using the token in GITHUB_TOKEN. If the diff is larger than 200 KB, keep whole files until the cap is reached and record in the review that it was truncated.
+2. Fetch the pull-request diff from the GitHub REST API. Every GitHub call uses an installation token of the GitHub App when GITHUB_APP_ID and its private key are set (ticket M2-GA-1; the app wins), and the token in GITHUB_TOKEN otherwise. A half-configured app stops the worker at startup. If the diff is larger than 200 KB, keep whole files until the cap is reached and record in the review that it was truncated.
 3. Call the reviewer (see below) and validate the result against the review schema. If the result is not valid JSON for the schema, retry the call once. The Gemini reviewer may split the diff by file into several calls (ticket G-02); each has the one retry, all end by the job's deadline, and if some of them fail, the job fails and is retried while attempts remain, and on the last attempt yields a partial review that names the files not reviewed (ticket G-03).
 4. Write one summary comment on the pull request, naming the reviewer and model and any files that were not reviewed, or only log it when REVIEW_DRY_RUN is "true" (the default). There is one such comment per pull request (ticket G-05, see below).
 5. XACK the message only after the comment is posted, updated or logged, or the job is skipped (below).
@@ -100,7 +103,10 @@ One function: review(diff_text, metadata) returning a review result. Three imple
 | WEBHOOK_SECRET | gateway | Shared HMAC secret |
 | REDIS_URL | both | Redis connection URL |
 | REDIS_PASSWORD | both, and compose Redis | Redis password, required by Docker Compose. The gateway and worker use it as written when REDIS_URL holds no password |
-| GITHUB_TOKEN | worker | Token with pull-request read and comment access |
+| GITHUB_TOKEN | worker | Token with pull-request read and comment access. Used only when no GitHub App is configured |
+| GITHUB_APP_ID | worker | The GitHub App's ID. With the key below, the worker authenticates as the app |
+| GITHUB_APP_PRIVATE_KEY_PATH | compose, for the worker | Host path of the app's .pem file. Not an environment variable of any container: compose mounts the file read-only at /run/secrets/github-app.pem in the worker only. Empty mounts an empty placeholder (no key) |
+| GITHUB_APP_CLIENT_ID, GITHUB_APP_CLIENT_SECRET, SESSION_SECRET, DASHBOARD_ALLOWED_LOGINS | api (ticket M2-GA-2) | Dashboard login. In .env.example already; no service gets them yet, and only the api may |
 | ANTHROPIC_API_KEY | worker | Optional. Stub reviewer is used if unset |
 | REVIEW_PROVIDER | worker | Optional: stub, claude or gemini. Unset: Claude if ANTHROPIC_API_KEY is set, otherwise the stub. An unknown value, or a provider without its key, stops the worker at startup |
 | GEMINI_API_KEY | worker | Optional. Needed for REVIEW_PROVIDER=gemini. The free tier may use prompts to improve Google products |

@@ -21,6 +21,7 @@ The stack's configuration (`.env`, or your shell, which [wins over it](../README
 | `REDIS_PASSWORD` | not empty ([Redis password](../README.md#redis-password)); the script itself never reads it |
 | `REVIEW_DRY_RUN` | `true`, or unset |
 | `GITHUB_TOKEN` | empty |
+| `GITHUB_APP_ID` | empty |
 | `ANTHROPIC_API_KEY` | empty |
 | `GEMINI_API_KEY` | empty |
 | `REVIEW_PROVIDER` | unset, or `stub` |

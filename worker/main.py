@@ -7,6 +7,7 @@ import socket
 import sys
 from functools import partial
 
+import github_auth
 import migrate
 from consumer import Consumer, Stop, connect
 from handler import handle_job
@@ -32,6 +33,13 @@ def main():
         # policy the container is restarted, with a growing delay, and logs
         # this again: read it with "docker compose logs worker".
         log.error("the reviewer is not configured correctly, so the worker cannot start: %s",
+                  exc)
+        return 1
+    try:
+        github_auth.setup()
+    except github_auth.AppConfigError as exc:
+        # Never a silent fallback to GITHUB_TOKEN, and the message holds no key.
+        log.error("the GitHub App is not configured correctly, so the worker cannot start: %s",
                   exc)
         return 1
     try:

@@ -22,10 +22,32 @@ var Allowed = map[string][]string{
 	// Faces the internet.
 	"gateway": {"WEBHOOK_SECRET", "REDIS_URL", "REDIS_PASSWORD"},
 	"worker": append([]string{"REDIS_URL", "REDIS_PASSWORD", "GITHUB_TOKEN", "REVIEW_PROVIDER",
-		"ANTHROPIC_API_KEY", "GEMINI_API_KEY", "GEMINI_MODEL", "REVIEW_DRY_RUN"}, database...),
+		"ANTHROPIC_API_KEY", "GEMINI_API_KEY", "GEMINI_MODEL", "REVIEW_DRY_RUN",
+		"GITHUB_APP_ID"}, database...),
 	"api":       append([]string{"DASHBOARD_TOKEN"}, database...),
 	"dashboard": {},
 }
+
+// Mounts lists, for a service, the variables that may appear in its volumes and
+// nowhere else: not in its environment. GITHUB_APP_PRIVATE_KEY_PATH names the
+// host file of the GitHub App's private key, which only the worker mounts.
+var Mounts = map[string][]string{
+	"worker": {"GITHUB_APP_PRIVATE_KEY_PATH"},
+}
+
+// APIOnly lists variables that belong to the API service alone (GitHub login of
+// the dashboard). The API does not read them yet, so no service is allowed
+// them today; when it does, add them to Allowed["api"]. Whatever Allowed says,
+// no other service may use them, and .env.example may carry them.
+var APIOnly = []string{"GITHUB_APP_CLIENT_ID", "GITHUB_APP_CLIENT_SECRET", "SESSION_SECRET",
+	"DASHBOARD_ALLOWED_LOGINS"}
+
+// The key mount of the worker: where the file is inside the container.
+const (
+	KeyVariable = "GITHUB_APP_PRIVATE_KEY_PATH"
+	KeyTarget   = "/run/secrets/github-app.pem"
+	keySource   = "${" + KeyVariable + ":-"
+)
 
 // The name a variable has inside the container, where it differs.
 var renamed = map[string]map[string]string{"redis": {"REDIS_PASSWORD": "REDISCLI_AUTH"}}
@@ -62,11 +84,29 @@ func Check(data []byte) []string {
 				report("%s: %s is not allowed", name, key)
 			}
 		}
-		for _, used := range references(service) {
+		// Variables used by volumes may include those of Mounts; elsewhere not.
+		withoutVolumes := map[string]any{}
+		for key, value := range service {
+			if key != "volumes" {
+				withoutVolumes[key] = value
+			}
+		}
+		for _, used := range references(withoutVolumes) {
 			if !slices.Contains(allowed, used) {
 				report("%s: must not use ${%s}", name, used)
 			}
 		}
+		for _, used := range references(service["volumes"]) {
+			if !slices.Contains(allowed, used) && !slices.Contains(Mounts[name], used) {
+				report("%s: must not use ${%s}", name, used)
+			}
+		}
+		for _, used := range references(service) {
+			if name != "api" && slices.Contains(APIOnly, used) {
+				report("%s: must not use ${%s}, which only the api may have", name, used)
+			}
+		}
+		checkKeyMount(name, service, report)
 		environment, ok := service["environment"].(map[string]any)
 		if !ok && service["environment"] != nil {
 			report("%s: environment must be a map of NAME: value", name)
@@ -124,4 +164,44 @@ func references(node any) []string {
 		}
 	}
 	return found
+}
+
+// checkKeyMount makes sure the private key is mounted by the worker alone, once,
+// read-only, at KeyTarget, from a host path that has a default (so that an unset
+// variable still works), and that no other service mounts a key file.
+func checkKeyMount(name string, service map[string]any, report func(string, ...any)) {
+	volumes, _ := service["volumes"].([]any)
+	mounts := 0
+	for _, volume := range volumes {
+		text := fmt.Sprint(volume)
+		if !strings.Contains(text, KeyVariable) && !strings.Contains(text, KeyTarget) &&
+			!strings.Contains(text, ".pem") && !strings.Contains(text, "github-app") {
+			continue
+		}
+		if name != "worker" {
+			report("%s: must not mount the GitHub App private key", name)
+			continue
+		}
+		mount, ok := volume.(map[string]any)
+		if !ok {
+			report("worker: the private key mount must use the long syntax (type, source, target, read_only)")
+			continue
+		}
+		mounts++
+		if mount["type"] != "bind" {
+			report("worker: the private key mount must be of type bind")
+		}
+		if source, _ := mount["source"].(string); !strings.HasPrefix(source, keySource) {
+			report("worker: the private key mount's source must be ${%s:-<committed placeholder>}", KeyVariable)
+		}
+		if mount["target"] != KeyTarget {
+			report("worker: the private key must be mounted at %s", KeyTarget)
+		}
+		if mount["read_only"] != true {
+			report("worker: the private key must be mounted read_only")
+		}
+	}
+	if name == "worker" && mounts != 1 {
+		report("worker: the private key must be mounted exactly once, at %s", KeyTarget)
+	}
 }

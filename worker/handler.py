@@ -10,10 +10,10 @@ second reclaim idle time.
 """
 
 import logging
-import os
 import time
 from dataclasses import replace
 
+import github_auth
 from comment_poster import find_comment, is_dry_run, publish_review
 from diff_fetcher import API_URL, Diff, fetch_diff
 from records import Result
@@ -28,29 +28,36 @@ JOB_DEADLINE = 40
 log = logging.getLogger("worker")
 
 
-def get_diff(job, *, base_url=API_URL):
+def get_diff(job, *, base_url=API_URL, credentials=None):
     """The diff to review.
 
-    In dry-run mode with no GITHUB_TOKEN (the default setup) GitHub is not
-    called and a built-in sample stands in. With a token, or in a live run
-    (REVIEW_DRY_RUN "false"), the real pull request is fetched.
+    In dry-run mode with no credentials (the default setup: no GITHUB_APP_ID and
+    no GITHUB_TOKEN) GitHub is not called and a built-in sample stands in. With
+    credentials, or in a live run (REVIEW_DRY_RUN "false"), the real pull request
+    is fetched.
     """
-    token = os.environ.get("GITHUB_TOKEN", "").strip()
-    if is_dry_run() and not token:
+    if credentials is None:
+        credentials = github_auth.credentials(job)
+    if is_dry_run() and not credentials.available:
         log.warning(
             "using the built-in sample diff, not the pull request's diff: dry run "
-            "without GITHUB_TOKEN, so GitHub was not called",
+            "without GITHUB_APP_ID or GITHUB_TOKEN, so GitHub was not called",
             extra={"repo": job.repo, "pr_number": job.pr_number})
         return Diff(text=SAMPLE_DIFF, truncated=False, files=1, omitted_files=0, sample=True)
-    return fetch_diff(job.repo, job.pr_number, token, base_url=base_url)
+    return github_auth.with_refresh(
+        credentials,
+        lambda token: fetch_diff(job.repo, job.pr_number, token, base_url=base_url))
 
 
 def handle_job(job, *, reviewer, base_url=API_URL):
     deadline = time.monotonic() + JOB_DEADLINE
+    # One per job: in app mode it holds the installation token, so that every
+    # call of the job uses the same one and only the first asks GitHub for it.
+    credentials = github_auth.credentials(job)
     # First, so that a retry after a lost reply or a lost acknowledgement costs
     # no diff fetch and no Claude call. Nothing in dry run. Raises if GitHub cannot
     # say, as posting then might duplicate.
-    earlier = find_comment(job, base_url=base_url)
+    earlier = find_comment(job, base_url=base_url, credentials=credentials)
     if earlier is not None and (earlier.same_head or earlier.stale):
         # A stale job would replace the review with one under an older commit;
         # the newer head has a job of its own.
@@ -62,7 +69,7 @@ def handle_job(job, *, reviewer, base_url=API_URL):
             extra={"repo": job.repo, "pr_number": job.pr_number, "head_sha": job.head_sha,
                    "comment_id": earlier.comment_id})
         return Result(skipped=True)
-    diff = get_diff(job, base_url=base_url)
+    diff = get_diff(job, base_url=base_url, credentials=credentials)
     # Sizes only: the diff is the repository's source code.
     log.info(
         "diff ready",
@@ -85,14 +92,14 @@ def handle_job(job, *, reviewer, base_url=API_URL):
                "sample": review.sample, "failed_files": len(review.failed)},
     )
     try:
-        posted = _publish(job, review, base_url, earlier and earlier.comment_id)
+        posted = _publish(job, review, base_url, earlier and earlier.comment_id, credentials)
     except Exception as exc:
         exc.review = review  # for the record of this failed attempt
         raise
     return Result(review=review, posted=posted)
 
 
-def _publish(job, review, base_url, comment_id):
+def _publish(job, review, base_url, comment_id, credentials):
     # Some calls to the model failed: try the whole review again while there is
     # an attempt left, and only then settle for part of it. Nothing is kept
     # between attempts. Files left out by the size cap are not failed calls.
@@ -103,4 +110,5 @@ def _publish(job, review, base_url, comment_id):
             f"partial review on attempt {job.attempt}: {count} "
             f"{'file' if count == 1 else 'files'} not reviewed ({reasons}), so the job is retried")
     # Last, so that the job is acknowledged only once the comment is out.
-    return publish_review(job, review, base_url=base_url, comment_id=comment_id)
+    return publish_review(job, review, base_url=base_url, comment_id=comment_id,
+                          credentials=credentials)

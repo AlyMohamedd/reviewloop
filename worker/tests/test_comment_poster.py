@@ -366,6 +366,7 @@ def test_every_bounded_step_of_a_job_ends_before_it_can_be_reclaimed():
     # of the comment (one PATCH, or a PATCH answered 404 and then a POST, which
     # share one budget) and the acknowledgement.
     import gemini_reviewer
+    import github_auth
     from consumer import connect
 
     redis = connect("redis://localhost:6379/0").connection_pool.connection_kwargs
@@ -374,3 +375,13 @@ def test_every_bounded_step_of_a_job_ends_before_it_can_be_reclaimed():
              # the acknowledgement, if Redis has to reconnect first
              + redis["socket_connect_timeout"] + redis["socket_timeout"])
     assert worst < CLAIM_IDLE_MS / 1000 - 2
+    # M2-GA-1: the authentication requests (installation lookup, token exchange,
+    # bot lookup, one refresh after a 401) and the duplicate lookup all run
+    # before the review, inside JOB_DEADLINE, which the review's deadline is
+    # absolute about. Writing the comment makes none (the job's token is held),
+    # and a 401 there fails the job instead of fetching a token.
+    request = github_auth.CONNECT_TIMEOUT + github_auth.READ_TIMEOUT
+    before_review = (github_auth.BUDGET + 2 * request
+                     + comment_poster.LOOKUP_BUDGET + comment_poster.LOOKUP_CONNECT_TIMEOUT
+                     + comment_poster.LOOKUP_READ_TIMEOUT)
+    assert before_review <= JOB_DEADLINE - 10
