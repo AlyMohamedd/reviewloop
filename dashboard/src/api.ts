@@ -73,8 +73,34 @@ export interface Loaded<T> {
   retry: () => void;
 }
 
+/** Who the session cookie belongs to, or null (no session, or the API is down). */
+export async function whoAmI(): Promise<string | null> {
+  try {
+    const response = await fetch("/auth/me", { cache: "no-store", credentials: "same-origin" });
+    if (!response.ok) return null;
+    const body = await response.json().catch(() => null);
+    return typeof body?.login === "string" ? body.login : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Ends the session on the server: the cookie is HttpOnly, only the API can clear it. */
+export async function endSession(): Promise<void> {
+  try {
+    await fetch("/auth/logout", {
+      method: "POST",
+      // A header that a form on another site cannot send.
+      headers: { "X-Requested-With": "reviewloop" },
+      credentials: "same-origin",
+    });
+  } catch {
+    // Signed out in this page either way.
+  }
+}
+
 /** GETs a path of the API. A 401 calls onUnauthorized instead. */
-export function useApi<T>(path: string, token: string, onUnauthorized: () => void): Loaded<T> {
+export function useApi<T>(path: string, token: string | null, onUnauthorized: () => void): Loaded<T> {
   const [attempt, setAttempt] = useState(0);
   const key = `${attempt} ${path}`;
   const [result, setResult] = useState<{ key: string; data?: T; error?: string }>({ key: "" });
@@ -84,9 +110,11 @@ export function useApi<T>(path: string, token: string, onUnauthorized: () => voi
     async function load() {
       try {
         const response = await fetch(path, {
-          headers: { Authorization: `Bearer ${token}` },
+          // With a token, no cookies; without one, the session cookie (HttpOnly,
+          // so never readable here) goes along to the same origin only.
+          headers: token === null ? {} : { Authorization: `Bearer ${token}` },
           cache: "no-store",
-          credentials: "omit",
+          credentials: token === null ? "same-origin" : "omit",
           signal: abort.signal,
         });
         if (abort.signal.aborted) return;

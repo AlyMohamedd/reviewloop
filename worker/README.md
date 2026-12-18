@@ -18,9 +18,24 @@ At startup the worker applies `migrations/*.sql` to Postgres (`migrate.py`), fro
 curl -s -H "Authorization: Bearer $DASHBOARD_TOKEN" http://127.0.0.1:8081/api/reviews
 ~~~
 
-`$DASHBOARD_TOKEN` is the value you set in `.env` (your shell does not read that file by itself). Empty, or a value starting `change-me` (the public placeholder of `.env.example`), refuses every `/api` request and logs a warning at startup. After changing it run `docker compose up -d`.
+`$DASHBOARD_TOKEN` is the value you set in `.env` (your shell does not read that file by itself). Empty, or a value starting `change-me` (the public placeholder of `.env.example`), turns the token off and logs a warning at startup. After changing it run `docker compose up -d`.
 
-GET only. `/healthz` (`{"status":"ok"}`) needs no token and does not check the database. Errors are `{"error": "..."}` with 400 (a bad parameter), 401 (no or wrong token), 404, 405, 500 or 503 (database unavailable or not yet migrated). No CORS headers are sent, so a page from another origin cannot read the answers: the dashboard forwards `/api` from its own origin. A statement times out after 3 s, a connection is cut after 15 s, and at most 16 are served at once (further ones are closed).
+Every `/api` request needs **either** that bearer token **or** a valid session cookie (`rl_session`) from the GitHub login below, whose login is still in `DASHBOARD_ALLOWED_LOGINS`. With neither, the answer is 401.
+
+### Login endpoints (`login.py`)
+
+The dashboard's nginx forwards `/auth/` to the API; the registered callback is `http://127.0.0.1:3000/auth/callback`.
+
+| Endpoint | What it does |
+|---|---|
+| `GET /auth/login` | A random state in an `rl_state` cookie (10 minutes, `HttpOnly`, `SameSite=Lax`, path `/auth`), then 302 to `https://github.com/login/oauth/authorize` with `client_id`, `redirect_uri` and `state` |
+| `GET /auth/callback?code&state` | State missing or not equal to the cookie (constant time), or an `error` parameter: 400, nothing exchanged. Otherwise the code is exchanged (POST, with the client ID and secret), `GET https://api.github.com/user` gives the login, the user token is dropped. A login not on the list: 403 plain text. A GitHub failure or timeout (5 s each call, redirects not followed): 502, generic. Success: the state cookie is cleared, `rl_session` is set (`login.expiry.HMAC-SHA256`, 8 hours, `HttpOnly`, `SameSite=Lax`, path `/`, no `Secure`: the page is plain http) and the answer is 302 to `/` |
+| `GET /auth/me` | `{"login": "name"}` for a session, `{"login": null}` for the bearer token, else 401 |
+| `POST /auth/logout` | Clears the cookie. Needs the header `X-Requested-With: reviewloop`, which another site's form cannot send (403 without); GET is 405 |
+
+Without `GITHUB_APP_CLIENT_ID`, `GITHUB_APP_CLIENT_SECRET` and a `SESSION_SECRET` of at least 16 characters (not starting `change-me`), `/auth/login` and `/auth/callback` answer 503 and no session is accepted; the API still starts and the token still works. Nothing from GitHub's answers, no code, token, secret or cookie value is logged or returned.
+
+GET only. `/healthz` (`{"status":"ok"}`) needs no token and does not check the database. Errors are `{"error": "..."}` with 400 (a bad parameter), 401 (no or wrong credentials), 404, 405, 500 or 503 (database unavailable or not yet migrated). No CORS headers are sent, so a page from another origin cannot read the answers: the dashboard forwards `/api` from its own origin. A statement times out after 3 s, a connection is cut after 15 s, and at most 16 are served at once (further ones are closed).
 
 **`GET /api/reviews?limit=&before=`**: jobs, newest first (in the order they were first recorded), including those without a review. `limit` is 1 or more, default 20, capped at 100. `before` is an `id`: only older jobs. `next_before` is the `before` of the next page, or `null` at the end. Other or repeated parameters are refused.
 

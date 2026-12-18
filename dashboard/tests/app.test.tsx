@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "../src/App";
 
@@ -59,19 +59,41 @@ function fullReview(extra: Record<string, unknown> = {}) {
 
 type Route = (url: URL) => { status?: number; body: unknown } | undefined;
 
-/** Replaces fetch. Without the right token every /api request is a 401. */
-function fakeApi(route: Route) {
+/**
+ * Replaces fetch. A request is allowed with the right bearer token, or, when
+ * `session` is set, with credentials "same-origin" and no Authorization header
+ * (the HttpOnly cookie, which a page cannot see). Otherwise it is a 401.
+ */
+function fakeApi(route: Route, session?: { login: string }) {
+  const state: { session: string | null; loggedOut: number } = {
+    session: session ? session.login : null,
+    loggedOut: 0,
+  };
   const fake = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = new URL(String(input), "http://dashboard.test");
     const sent = new Headers(init?.headers).get("Authorization");
+    const cookie = sent === null && state.session !== null && init?.credentials === "same-origin";
+    if (url.pathname === "/auth/logout") {
+      const header = new Headers(init?.headers).get("X-Requested-With");
+      if (init?.method !== "POST" || header !== "reviewloop") {
+        return new Response("{}", { status: 403 });
+      }
+      state.session = null;
+      state.loggedOut += 1;
+      return new Response("{}", { status: 200 });
+    }
+    if (url.pathname === "/auth/me") {
+      if (cookie) return new Response(JSON.stringify({ login: state.session }), { status: 200 });
+      return new Response("{}", { status: 401 });
+    }
     const answer =
-      sent !== `Bearer ${TOKEN}`
+      sent !== `Bearer ${TOKEN}` && !cookie
         ? { status: 401, body: { error: "unauthorized" } }
         : (route(url) ?? { status: 404, body: { error: "not found" } });
     return new Response(JSON.stringify(answer.body), { status: answer.status ?? 200 });
   });
   vi.stubGlobal("fetch", fake);
-  return fake;
+  return Object.assign(fake, { state });
 }
 
 function api(items: unknown[], detail?: unknown): Route {
@@ -83,8 +105,8 @@ function api(items: unknown[], detail?: unknown): Route {
   };
 }
 
-function enterToken(token: string) {
-  fireEvent.change(screen.getByLabelText("API token"), { target: { value: token } });
+async function enterToken(token: string) {
+  fireEvent.change(await screen.findByLabelText("Or use the API token"), { target: { value: token } });
   fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
 }
 
@@ -100,17 +122,18 @@ afterEach(() => {
 });
 
 describe("token", () => {
-  it("asks for the token and sends nothing without one", () => {
+  it("asks for the token and sends nothing to /api without one", async () => {
     const fake = fakeApi(api([]));
     render(<App />);
-    expect(screen.getByLabelText("API token").getAttribute("type")).toBe("password");
-    expect(fake).not.toHaveBeenCalled();
+    const field = await screen.findByLabelText("Or use the API token");
+    expect(field.getAttribute("type")).toBe("password");
+    for (const [url] of fake.mock.calls) expect(String(url)).toBe("/auth/me");
   });
 
   it("keeps the token in sessionStorage only and sends it as a header", async () => {
     const fake = fakeApi(api([job(1)]));
     render(<App />);
-    enterToken(`  ${TOKEN}  `);
+    await enterToken(`  ${TOKEN}  `);
     await screen.findByText("delivery-1");
     expect(sessionStorage.getItem("reviewloop.token")).toBe(TOKEN);
     expect(localStorage.length).toBe(0);
@@ -121,9 +144,9 @@ describe("token", () => {
   it("goes back to the token entry on a wrong token", async () => {
     fakeApi(api([job(1)]));
     render(<App />);
-    enterToken("wrong");
+    await enterToken("wrong");
     expect((await screen.findByRole("alert")).textContent).toContain("refused");
-    expect(screen.getByLabelText("API token")).toHaveProperty("value", "");
+    expect(await screen.findByLabelText("Or use the API token")).toHaveProperty("value", "");
     expect(sessionStorage.getItem("reviewloop.token")).toBeNull();
   });
 
@@ -136,16 +159,16 @@ describe("token", () => {
     const open = await screen.findByRole("button", { name: "Open review 1" });
     expired = true;
     fireEvent.click(open);
-    await screen.findByLabelText("API token");
+    await screen.findByLabelText("Or use the API token");
     expect(sessionStorage.getItem("reviewloop.token")).toBeNull();
   });
 
-  it("refuses a token that cannot be sent in a header", () => {
+  it("refuses a token that cannot be sent in a header", async () => {
     const fake = fakeApi(api([]));
     render(<App />);
-    enterToken("tok€n");
+    await enterToken("tok€n");
     expect(screen.getByRole("alert").textContent).toContain("characters");
-    expect(fake).not.toHaveBeenCalled();
+    for (const [url] of fake.mock.calls) expect(String(url)).toBe("/auth/me");
   });
 
   it("signs out", async () => {
@@ -153,9 +176,75 @@ describe("token", () => {
     signedIn();
     await screen.findByText("delivery-1");
     fireEvent.click(screen.getByRole("button", { name: "Sign out" }));
-    expect(screen.getByLabelText("API token")).toBeTruthy();
+    expect(await screen.findByLabelText("Or use the API token")).toBeTruthy();
     expect(screen.queryByText("delivery-1")).toBeNull();
     expect(sessionStorage.length).toBe(0);
+  });
+});
+
+describe("sign in with GitHub", () => {
+  it("offers a button that goes to /auth/login, next to the token entry", async () => {
+    fakeApi(api([]));
+    render(<App />);
+    const link = await screen.findByRole("link", { name: "Sign in with GitHub" });
+    expect(link.getAttribute("href")).toBe("/auth/login");
+    expect(screen.getByLabelText("Or use the API token")).toBeTruthy();
+  });
+
+  it("shows who is signed in by the session cookie, without any token in the page", async () => {
+    const fake = fakeApi(api([job(1)]), { login: "Octo-Dev" });
+    render(<App />);
+    await screen.findByText("delivery-1");
+    expect(screen.getByText("Signed in as Octo-Dev")).toBeTruthy();
+    // Nothing readable is stored, and no Authorization header is sent.
+    expect(sessionStorage.length).toBe(0);
+    expect(localStorage.length).toBe(0);
+    expect(document.cookie).toBe("");
+    for (const [, init] of fake.mock.calls) {
+      expect(new Headers(init?.headers).get("Authorization")).toBeNull();
+      expect(init?.credentials).toBe("same-origin");
+    }
+  });
+
+  it("signs out of a session on the server, with the header a form cannot send", async () => {
+    const fake = fakeApi(api([job(1)]), { login: "octo" });
+    render(<App />);
+    await screen.findByText("delivery-1");
+    fireEvent.click(screen.getByRole("button", { name: "Sign out" }));
+    await screen.findByRole("link", { name: "Sign in with GitHub" });
+    expect(screen.queryByText("delivery-1")).toBeNull();
+    await waitFor(() => expect(fake.state.loggedOut).toBe(1));
+    const call = fake.mock.calls.find(([url]) => String(url) === "/auth/logout");
+    expect(call?.[1]?.method).toBe("POST");
+  });
+
+  it("goes back to the sign-in screen when the session ends", async () => {
+    const fake = fakeApi(api([job(1)]), { login: "octo" });
+    render(<App />);
+    const open = await screen.findByRole("button", { name: "Open review 1" });
+    fake.state.session = null;
+    fireEvent.click(open);
+    expect((await screen.findByRole("alert")).textContent).toContain("sign-in has ended");
+    expect(screen.getByRole("link", { name: "Sign in with GitHub" })).toBeTruthy();
+  });
+
+  it("token mode never calls the logout endpoint and clears sessionStorage", async () => {
+    const fake = fakeApi(api([job(1)]));
+    signedIn();
+    await screen.findByText("delivery-1");
+    expect(screen.getByText("Signed in with a token")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Sign out" }));
+    await screen.findByRole("link", { name: "Sign in with GitHub" });
+    expect(sessionStorage.length).toBe(0);
+    expect(fake.state.loggedOut).toBe(0);
+    for (const [, init] of fake.mock.calls) expect(init?.credentials).not.toBe("same-origin");
+  });
+
+  it("does not trust the page text of a login: it is rendered as text", async () => {
+    fakeApi(api([]), { login: "<img src=x onerror=alert(1)>" });
+    const { container } = render(<App />);
+    await screen.findByText(/Signed in as/);
+    expect(container.querySelector("img")).toBeNull();
   });
 });
 

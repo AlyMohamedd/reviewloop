@@ -1,11 +1,14 @@
-import { useCallback, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useState, type FormEvent } from "react";
+import { endSession, whoAmI } from "./api";
 import { ReviewDetail } from "./Detail";
 import { ReviewList, Statistics } from "./Overview";
 
 // sessionStorage: the token is gone when the tab is closed.
 const KEY = "reviewloop.token";
 
-function TokenEntry({ refused, onToken }: { refused: boolean; onToken: (token: string) => void }) {
+type Notice = "token" | "session" | null;
+
+function TokenEntry({ notice, onToken }: { notice: Notice; onToken: (token: string) => void }) {
   const [value, setValue] = useState("");
   const [invalid, setInvalid] = useState(false);
 
@@ -26,14 +29,20 @@ function TokenEntry({ refused, onToken }: { refused: boolean; onToken: (token: s
           The token has characters that cannot be sent. Use plain letters, digits and symbols.
         </p>
       ) : (
-        refused && (
+        notice !== null && (
           <p role="alert" className="problem">
-            The API refused that token.
+            {notice === "token" ? "The API refused that token." : "Your sign-in has ended."}
           </p>
         )
       )}
+      <p>
+        <a className="button" href="/auth/login">
+          Sign in with GitHub
+        </a>
+      </p>
+      <p className="quiet">Only GitHub accounts on the allowed list can sign in.</p>
       <form onSubmit={submit}>
-        <label htmlFor="token">API token</label>
+        <label htmlFor="token">Or use the API token</label>
         <input
           id="token"
           type="password"
@@ -51,7 +60,13 @@ function TokenEntry({ refused, onToken }: { refused: boolean; onToken: (token: s
   );
 }
 
-function Dashboard({ token, onUnauthorized }: { token: string; onUnauthorized: () => void }) {
+function Dashboard({
+  token,
+  onUnauthorized,
+}: {
+  token: string | null;
+  onUnauthorized: () => void;
+}) {
   const [open, setOpen] = useState<number | null>(null);
   const [pages, setPages] = useState<number[]>([]);
   const session = { token, onUnauthorized };
@@ -74,28 +89,57 @@ function Dashboard({ token, onUnauthorized }: { token: string; onUnauthorized: (
   );
 }
 
-export function App() {
-  const [token, setToken] = useState(() => sessionStorage.getItem(KEY));
-  const [refused, setRefused] = useState(false);
+/** How this tab is signed in: with a token kept in sessionStorage, or by the session cookie. */
+type Auth =
+  | { kind: "checking" }
+  | { kind: "out"; notice: Notice }
+  | { kind: "token"; token: string }
+  | { kind: "session"; login: string };
 
+export function App() {
+  const [auth, setAuth] = useState<Auth>(() => {
+    const token = sessionStorage.getItem(KEY);
+    return token === null ? { kind: "checking" } : { kind: "token", token };
+  });
+
+  // No token: ask whether the session cookie is good.
+  useEffect(() => {
+    if (auth.kind !== "checking") return;
+    let current = true;
+    void whoAmI().then((login) => {
+      if (current) setAuth(login === null ? { kind: "out", notice: null } : { kind: "session", login });
+    });
+    return () => {
+      current = false;
+    };
+  }, [auth.kind]);
+
+  const kind = auth.kind;
   const signOut = useCallback(() => {
     sessionStorage.removeItem(KEY);
-    setToken(null);
-    setRefused(false);
-  }, []);
+    if (kind === "session") void endSession();
+    setAuth({ kind: "out", notice: null });
+  }, [kind]);
   const onUnauthorized = useCallback(() => {
-    signOut();
-    setRefused(true);
-  }, [signOut]);
+    sessionStorage.removeItem(KEY);
+    setAuth({ kind: "out", notice: kind === "session" ? "session" : "token" });
+  }, [kind]);
 
-  if (token === null) {
+  if (auth.kind === "checking") {
+    return (
+      <main className="entry">
+        <h1>ReviewLoop</h1>
+        <p role="status">Checking sign-in…</p>
+      </main>
+    );
+  }
+  if (auth.kind === "out") {
     return (
       <TokenEntry
-        refused={refused}
+        notice={auth.notice}
         onToken={(entered) => {
           sessionStorage.setItem(KEY, entered);
-          setRefused(false);
-          setToken(entered);
+          setAuth({ kind: "token", token: entered });
         }}
       />
     );
@@ -104,9 +148,12 @@ export function App() {
     <>
       <header>
         <h1>ReviewLoop</h1>
+        <span className="quiet">
+          {auth.kind === "session" ? `Signed in as ${auth.login}` : "Signed in with a token"}
+        </span>
         <button onClick={signOut}>Sign out</button>
       </header>
-      <Dashboard token={token} onUnauthorized={onUnauthorized} />
+      <Dashboard token={auth.kind === "token" ? auth.token : null} onUnauthorized={onUnauthorized} />
     </>
   );
 }

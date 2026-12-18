@@ -142,8 +142,14 @@ services:
     command: ["python", "api.py"]
     restart: unless-stopped
     environment:
-      # Not required: empty, or the placeholder, refuses every /api request.
+      # Not required: empty, or the placeholder, turns the bearer token off.
       DASHBOARD_TOKEN: ${DASHBOARD_TOKEN:-}
+      # Dashboard login with GitHub (M2-GA-2): this service only. Empty or the
+      # placeholder disables the login; the API still starts.
+      GITHUB_APP_CLIENT_ID: ${GITHUB_APP_CLIENT_ID:-}
+      GITHUB_APP_CLIENT_SECRET: ${GITHUB_APP_CLIENT_SECRET:-}
+      DASHBOARD_ALLOWED_LOGINS: ${DASHBOARD_ALLOWED_LOGINS:-}
+      SESSION_SECRET: ${SESSION_SECRET:-}
       POSTGRES_PASSWORD: *postgres-password
       POSTGRES_HOST: ${POSTGRES_HOST:-postgres}
       POSTGRES_PORT: ${POSTGRES_PORT:-}
@@ -160,8 +166,9 @@ services:
       postgres:
         condition: service_started
 
-  # The web page over the API: static files, and /api forwarded to "api". It gets
-  # no environment at all: the token is typed into the page.
+  # The web page over the API: static files, and /api and /auth forwarded to
+  # "api". It gets no environment at all: the token is typed into the page, and
+  # the login secrets stay in the api.
   dashboard:
     build: ./dashboard
     restart: unless-stopped

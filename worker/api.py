@@ -1,7 +1,8 @@
 """The read-only HTTP API over the records (docs/06-plan-m2.md, "API").
 
-GET only. Everything under /api needs "Authorization: Bearer <DASHBOARD_TOKEN>";
-without a usable token configured it is all refused. No CORS headers are sent.
+GET only. Everything under /api needs "Authorization: Bearer <DASHBOARD_TOKEN>"
+or a signed session cookie from the GitHub login (login.py, /auth/*); without
+either configured it is all refused. No CORS headers are sent.
 The JSON shapes are documented in worker/README.md.
 """
 
@@ -24,6 +25,7 @@ from urllib.parse import parse_qsl
 import psycopg
 from psycopg.rows import dict_row
 
+import login as logins
 import migrate
 from logs import error_text, setup_logging
 
@@ -250,9 +252,17 @@ class Handler(BaseHTTPRequestHandler):
         self._reply(status, body, headers)
         self._log(path, status)
 
+    def _session_login(self):
+        """The login of a valid session cookie still on the allowlist, or None."""
+        value = logins.cookie_value(self.headers.get("Cookie"), logins.SESSION_COOKIE)
+        return self.server.login.session_login(value)
+
     def _answer(self, path, query):
+        if path.startswith("/auth/"):
+            return self._auth(path, query)
         protected = path == "/api" or path.startswith("/api/")
-        if protected and not authorized(self.headers.get("Authorization"), self.server.token):
+        if protected and not (authorized(self.headers.get("Authorization"), self.server.token)
+                              or self._session_login()):
             return 401, {"error": "unauthorized"}, {"WWW-Authenticate": "Bearer"}
         if self.command != "GET":
             return 405, {"error": "method not allowed"}, {"Allow": "GET"}
@@ -267,13 +277,68 @@ class Handler(BaseHTTPRequestHandler):
             return 200, one_review(self.server.params, query, int(match[1])), {}
         raise NotFound
 
+    def _auth(self, path, query):
+        """The login endpoints. Answers are plain text or JSON, never GitHub's words."""
+        login = self.server.login
+        if path == "/auth/me":
+            if self.command != "GET":
+                return 405, {"error": "method not allowed"}, {"Allow": "GET"}
+            name = self._session_login()
+            if name:
+                return 200, {"login": name}, {}
+            if authorized(self.headers.get("Authorization"), self.server.token):
+                return 200, {"login": None}, {}
+            return 401, {"error": "unauthorized"}, {"WWW-Authenticate": "Bearer"}
+        if path == "/auth/logout":
+            # POST only, with a header that a cross-site form cannot send (and a
+            # SameSite=Lax cookie that a cross-site POST would not carry anyway).
+            if self.command != "POST":
+                return 405, {"error": "method not allowed"}, {"Allow": "POST"}
+            if self.headers.get("X-Requested-With") != "reviewloop":
+                return 403, {"error": "forbidden"}, {}
+            return 200, {"ok": True}, {"Set-Cookie": [
+                logins.set_cookie(logins.SESSION_COOKIE, "", "/", 0)]}
+        if path not in ("/auth/login", "/auth/callback"):
+            raise NotFound
+        if self.command != "GET":
+            return 405, {"error": "method not allowed"}, {"Allow": "GET"}
+        if not login.enabled:
+            return 503, "Login with GitHub is not configured.\n", {}
+        clear = logins.set_cookie(logins.STATE_COOKIE, "", "/auth", 0)
+        if path == "/auth/login":
+            location, state = login.authorization()
+            return 302, "", {"Location": location, "Set-Cookie": [
+                logins.set_cookie(logins.STATE_COOKIE, state, "/auth", logins.STATE_SECONDS)]}
+        values = dict(parse_qsl(query, keep_blank_values=True)[:20])
+        cookie = logins.cookie_value(self.headers.get("Cookie"), logins.STATE_COOKIE)
+        if not login.state_matches(cookie, values.get("state")):
+            return 400, "Sign-in failed: start again from the dashboard.\n", {"Set-Cookie": [clear]}
+        if "error" in values or not values.get("code"):  # the user said no, or no code
+            return 400, "Sign-in failed: start again from the dashboard.\n", {"Set-Cookie": [clear]}
+        try:
+            name = login.login_of(values.get("code"))
+        except logins.LoginFailed:
+            log.warning("login failed")
+            return 502, "Sign-in failed. Try again later.\n", {"Set-Cookie": [clear]}
+        if name.lower() not in login.allowed:
+            log.info("login refused", extra={"login": name})
+            return 403, "This GitHub account may not use this dashboard.\n", {"Set-Cookie": [clear]}
+        log.info("login", extra={"login": name})
+        session = logins.set_cookie(logins.SESSION_COOKIE, login.new_session(name), "/",
+                                    logins.SESSION_SECONDS)
+        return 302, "", {"Location": "/", "Set-Cookie": [clear, session]}
+
     def _reply(self, status, body, headers):
-        data = json.dumps(body).encode()
+        if isinstance(body, str):
+            data, kind = body.encode(), "text/plain; charset=utf-8"
+        else:
+            data, kind = json.dumps(body).encode(), "application/json"
         self.send_response(status)
-        for name, value in {"Content-Type": "application/json", "Content-Length": len(data),
+        for name, value in {"Content-Type": kind, "Content-Length": len(data),
                             "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff",
                             "Connection": "close", **headers}.items():
-            self.send_header(name, str(value))
+            for each in (value if isinstance(value, list) else [value]):
+                self.send_header(name, str(each))
         self.end_headers()
         if self.command != "HEAD":
             self.wfile.write(data)
@@ -281,7 +346,8 @@ class Handler(BaseHTTPRequestHandler):
     def _log(self, path, status):
         # Only paths of the API and known methods: anything else is the client's
         # own text, which could hold the token. The query is never logged.
-        known = path in ("/healthz", "/api/reviews", "/api/stats") or _REVIEW_PATH.fullmatch(path)
+        known = (path in ("/healthz", "/api/reviews", "/api/stats", "/auth/login", "/auth/callback",
+                         "/auth/logout", "/auth/me") or _REVIEW_PATH.fullmatch(path))
         if path == "/healthz" and status == 200:
             return  # the health check, every few seconds
         log.info("request", extra={
@@ -304,8 +370,8 @@ class Server(ThreadingHTTPServer):
     daemon_threads = True
     block_on_close = False
 
-    def __init__(self, address, params, token, *, request_seconds, max_connections):
-        self.params, self.token = params, token
+    def __init__(self, address, params, token, *, request_seconds, max_connections, login):
+        self.params, self.token, self.login = params, token, login
         self.request_seconds = request_seconds
         self._slots = threading.BoundedSemaphore(max_connections)
         super().__init__(address, Handler)
@@ -342,10 +408,11 @@ class Server(ThreadingHTTPServer):
 
 
 def make_server(params, token, *, host=HOST, port=PORT, request_seconds=REQUEST_SECONDS,
-                max_connections=MAX_CONNECTIONS):
-    """A server, not yet serving. params: migrate.settings(); token: usable_token()."""
+                max_connections=MAX_CONNECTIONS, login=None):
+    """A server, not yet serving. params: migrate.settings(); token: usable_token();
+    login: a logins.Login (none: the GitHub login is disabled)."""
     return Server((host, port), params, token, request_seconds=request_seconds,
-                  max_connections=max_connections)
+                  max_connections=max_connections, login=login or logins.Login())
 
 
 def main():
@@ -354,7 +421,13 @@ def main():
     if not token:
         log.warning("DASHBOARD_TOKEN is empty or still the placeholder of .env.example: "
                     "every /api request is refused")
-    server = make_server(migrate.settings(), token)
+    login = logins.Login.from_environ(os.environ)
+    if not login.enabled:
+        log.warning("GitHub login is off: it needs GITHUB_APP_CLIENT_ID, GITHUB_APP_CLIENT_SECRET "
+                    "and a SESSION_SECRET of at least 16 characters that is not the placeholder")
+    elif not login.allowed:
+        log.warning("DASHBOARD_ALLOWED_LOGINS is empty: nobody can sign in with GitHub")
+    server = make_server(migrate.settings(), token, login=login)
     # From another thread: shutdown() waits for serve_forever() to return.
     for signum in (signal.SIGTERM, signal.SIGINT):
         signal.signal(signum, lambda *_: threading.Thread(target=server.shutdown).start())

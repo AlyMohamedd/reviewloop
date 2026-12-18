@@ -4,7 +4,7 @@
 
 An AI pull-request review service. It receives GitHub pull-request webhooks, queues the work, has Claude review each diff, and posts the review back to the pull request. It records each job and review in PostgreSQL and shows them on a local [dashboard](#dashboard).
 
-**Status:** Milestone 1 complete. Milestone 2 (records, read-only API, dashboard) is complete except the GitHub App and GitHub login, which [need the owner](docs/07-github-app-todo.md). The review path has been run with real GitHub webhooks, the GitHub API and Gemini on a test repository ([results](#demo)). The Claude reviewer is **only tested against mocks and has never been run against the real API**. The dashboard has only been tried in Chrome with the stub review.
+**Status:** Milestone 1 complete. Milestone 2 (records, read-only API, dashboard, GitHub App authentication and dashboard login with GitHub) is built; registering the GitHub App is [the owner's step](docs/07-github-app-todo.md). Login with GitHub has only been tested against a fake GitHub, never against the real one. The review path has been run with real GitHub webhooks, the GitHub API and Gemini on a test repository ([results](#demo)). The Claude reviewer is **only tested against mocks and has never been run against the real API**. The dashboard has only been tried in Chrome with the stub review.
 
 Contents: [Quick start](#quick-start) · [Upgrading](#upgrading-from-milestone-1) · [Dashboard](#dashboard) · [Redis password](#redis-password) · [Data and durability](#data-and-durability) · [Demo](#demo) · [Tests](#tests) · [Architecture](#architecture) · [Design decisions](#design-decisions) · [Providers](#reviewer-providers) · [Real GitHub](#connecting-a-real-github-repository) · [Dead letters](#dead-letters) · [Known limitations](#known-limitations)
 
@@ -52,11 +52,11 @@ If you already have a `.env`, do not copy over it: see [Upgrading](#upgrading-fr
 | `REDIS_PASSWORD` | `change-me-redis` | Required. See [Redis password](#redis-password) |
 | `POSTGRES_PASSWORD` | `change-me-postgres` | Required. See [Database](#database) |
 | `POSTGRES_HOST`, `_PORT`, `_USER`, `_DB` | empty | Empty: `postgres`, 5432, `reviewloop`, `reviewloop` |
-| `DASHBOARD_TOKEN` | `change-me-dashboard` | Token of the read-only API and the dashboard. **Empty, or anything starting `change-me`, counts as no token**: every `/api` request is refused. See [Dashboard](#dashboard) |
+| `DASHBOARD_TOKEN` | `change-me-dashboard` | Bearer token of the read-only API and the dashboard's token entry (for scripts and tests). **Empty, or anything starting `change-me`, counts as no token**: the token is refused. See [Dashboard](#dashboard) |
 | `GITHUB_TOKEN` | empty | Needed to read real pull requests and to post comments, unless a GitHub App is set up (below) |
 | `GITHUB_APP_ID` | empty | The GitHub App's ID. With its private key, the worker acts as the app. **Which mode wins:** app ID and key set means the app, and `GITHUB_TOKEN` is not used even if set; only `GITHUB_TOKEN` means the token; neither means dry run on the built-in sample. An ID without a readable key, or a key without an ID, stops the worker at startup with a clear message and never falls back to the token. Owner steps: [docs/07-github-app-todo.md](docs/07-github-app-todo.md) |
 | `GITHUB_APP_PRIVATE_KEY_PATH` | empty | Host path of the app's `.pem` (forward slashes, also on Windows: `C:/Users/me/keys/app.pem`). Mounted **read-only into the worker container only**, at `/run/secrets/github-app.pem`; no container gets it as a variable. Empty mounts the committed empty file `secrets/github-app-key-placeholder.pem`, which means "no key" |
-| `GITHUB_APP_CLIENT_ID`, `GITHUB_APP_CLIENT_SECRET`, `SESSION_SECRET`, `DASHBOARD_ALLOWED_LOGINS` | empty | For the dashboard login (ticket M2-GA-2, not built yet). No service reads or receives them today; only the `api` ever may |
+| `GITHUB_APP_CLIENT_ID`, `GITHUB_APP_CLIENT_SECRET`, `SESSION_SECRET`, `DASHBOARD_ALLOWED_LOGINS` | empty | Dashboard login with GitHub (M2-GA-2). Only the `api` gets them. Without a client ID, a client secret and a `SESSION_SECRET` of 16+ characters that does not start `change-me`, the login is off and the API starts anyway. `DASHBOARD_ALLOWED_LOGINS` is comma separated, case-insensitive; empty means nobody |
 | `ANTHROPIC_API_KEY` | empty | Empty means the stub reviewer: no model is called |
 | `REVIEW_PROVIDER` | empty | `stub`, `claude` or `gemini`. Empty: Claude if `ANTHROPIC_API_KEY` is set, otherwise the stub. See [Reviewer providers](#reviewer-providers) |
 | `GEMINI_API_KEY` | empty | Used only with `REVIEW_PROVIDER=gemini`. **Free tier: read the [privacy warning](#reviewer-providers)** |
@@ -84,7 +84,7 @@ Right after `up`, the first `curl` may need a few seconds before the gateway ans
 |---|---|
 | `gateway` (faces the internet) | `WEBHOOK_SECRET`, `REDIS_URL`, `REDIS_PASSWORD` |
 | `worker` | `REDIS_URL`, `REDIS_PASSWORD`, `GITHUB_TOKEN`, `GITHUB_APP_ID`, `REVIEW_PROVIDER`, `ANTHROPIC_API_KEY`, `GEMINI_API_KEY`, `GEMINI_MODEL`, `REVIEW_DRY_RUN`, `POSTGRES_PASSWORD`, `POSTGRES_HOST`, `POSTGRES_PORT`, `POSTGRES_USER`, `POSTGRES_DB`, and the file mount of `GITHUB_APP_PRIVATE_KEY_PATH` (read-only, at `/run/secrets/github-app.pem`) |
-| `api` | `DASHBOARD_TOKEN`, `POSTGRES_PASSWORD`, `POSTGRES_HOST`, `POSTGRES_PORT`, `POSTGRES_USER`, `POSTGRES_DB` |
+| `api` | `DASHBOARD_TOKEN`, `GITHUB_APP_CLIENT_ID`, `GITHUB_APP_CLIENT_SECRET`, `DASHBOARD_ALLOWED_LOGINS`, `SESSION_SECRET`, `POSTGRES_PASSWORD`, `POSTGRES_HOST`, `POSTGRES_PORT`, `POSTGRES_USER`, `POSTGRES_DB` |
 | `redis` | `REDIS_PASSWORD` (as `REDISCLI_AUTH`) |
 | `postgres` | `POSTGRES_PASSWORD`, `POSTGRES_USER`, `POSTGRES_DB` |
 | `dashboard` | none |
@@ -108,11 +108,26 @@ DASHBOARD_TOKEN=<output of: openssl rand -hex 32>
 
 ### Dashboard
 
-1. Set `DASHBOARD_TOKEN` in `.env` to a value of your own, for example the output of `openssl rand -hex 32`. Use plain ASCII letters and digits. An empty value, or one starting `change-me` (such as the placeholder in `.env.example`), counts as no token.
-2. Run `docker compose up -d` (with `--build` the first time).
-3. Open <http://127.0.0.1:3000> and enter the token.
+Two ways to sign in; either opens the whole dashboard.
 
-It shows totals, the jobs newest first (20 to a page) and, for each job, its status and error, the review summary and findings, and any failed or dropped files. It is read-only and does not refresh by itself: reload the page. The token is kept in the tab's `sessionStorage` until you sign out or close the tab; a refused token returns you to the sign-in form.
+**With GitHub** (needs the registered GitHub App, [docs/07](docs/07-github-app-todo.md)):
+
+1. In `.env` set `GITHUB_APP_CLIENT_ID` and `GITHUB_APP_CLIENT_SECRET` (the app's OAuth client ID and a client secret), `DASHBOARD_ALLOWED_LOGINS` (your GitHub login, or several separated by commas; upper or lower case) and `SESSION_SECRET` (for example `openssl rand -hex 32`; at least 16 characters, not starting `change-me`).
+2. Run `docker compose up -d` (with `--build` the first time).
+3. Open exactly <http://127.0.0.1:3000> (not `localhost`: the app's registered callback is `http://127.0.0.1:3000/auth/callback`, and the sign-in cookie only comes back to the same host name) and click **Sign in with GitHub**. After you authorize, you return to the dashboard, which shows who you are. **Sign out** ends the session.
+
+**With the token** (scripts and tests; the fallback): set `DASHBOARD_TOKEN` as above (plain ASCII; empty or `change-me...` counts as no token), open the page and enter it. It is kept in the tab's `sessionStorage`.
+
+How login works and what it limits:
+
+- Only logins in `DASHBOARD_ALLOWED_LOGINS` get in; any other GitHub account gets a plain 403 page. The list is read when the `api` container starts: removing a login and running `docker compose up -d` revokes its sessions at once (the list is checked on every request), but sessions are not revoked while the old list is still running.
+- The session is a cookie named `rl_session`: your login, an expiry (8 hours) and an HMAC-SHA256 signature made with `SESSION_SECRET`. It is `HttpOnly` (the page cannot read it) and `SameSite=Lax`, with **no `Secure` flag, because the dashboard is plain http on 127.0.0.1** (a Secure cookie would never be sent back). Anyone who can read the traffic on this machine can copy it. Changing `SESSION_SECRET` ends every session.
+- Your GitHub token is used once, to ask who you are, and then dropped: never stored, logged or sent to the browser. Only the login name is kept in the cookie.
+- Sign-out is a POST with a header that a form on another site cannot send, and the cookie is `SameSite=Lax`, so another site cannot sign you out; a plain link to `/auth/logout` is refused (405). Nothing else changes anything: the API is GET only and sends no CORS headers.
+- The API makes at most two calls to GitHub per sign-in, each with a 5 second limit. If GitHub is unreachable, sign-in fails with a generic message; the token entry still works.
+- There is no limit on sign-in attempts, no TLS and no "remember me"; one session lasts 8 hours and is not extended.
+
+It shows totals, the jobs newest first (20 to a page) and, for each job, its status and error, the review summary and findings, and any failed or dropped files. It is read-only and does not refresh by itself: reload the page. The token is kept in the tab's `sessionStorage` until you sign out or close the tab; a refused token, or an ended session, returns you to the sign-in form.
 
 A job appears once an attempt's outcome is decided, so queued and running jobs are not listed. To see a first record, run the [smoke test](#smoke-test). Its review is of the built-in sample diff, has no findings and is marked "not posted".
 
@@ -521,7 +536,7 @@ These are known and not fixed. Details are in [docs/PROGRESS.md](docs/PROGRESS.m
 **Security and exposure**
 
 - Compose publishes its five ports on 127.0.0.1 only. Any user or program on this machine can still connect to them; Redis then asks for the [password](#redis-password), which protects little while it is the example value. [Docker's documentation](https://docs.docker.com/engine/network/port-publishing/) warns that on Linux with Docker Engine older than 28.0, hosts on the same network segment can still reach ports published on localhost.
-- The API and dashboard have one shared token, no user accounts, no TLS and no limit on wrong guesses: use a long random token. The API serves at most 16 connections at once, so a local program can keep others out. Records hold repository names and review text, which can quote code.
+- The API accepts the shared bearer token or a GitHub login on an allowed list; there are no other user accounts, no roles, no TLS and no limit on wrong guesses: use a long random token and a long `SESSION_SECRET`. The API serves at most 16 connections at once, so a local program can keep others out. Records hold repository names and review text, which can quote code.
 - Each container holds [only its own variables](#which-service-gets-which-variable), but in plain text: whoever can use Docker on the machine can read them. The internet-facing gateway holds the webhook secret and the Redis password, which gives full access to the queue.
 - Do not expose ports 3000, 8081 or 5432 through a tunnel; only the gateway (8080) is meant to be reachable.
 - Redis connections are not encrypted, there is one password with full access (no per-service users), and whoever can use Docker on the machine can [read it](#redis-password).
@@ -541,7 +556,7 @@ These are known and not fixed. Details are in [docs/PROGRESS.md](docs/PROGRESS.m
 
 - Records [can be lost](#data-and-durability), and there is no retention limit or backup.
 - Queued and running jobs are not shown, and there is no refresh button or polling.
-- No GitHub login, multiple users, editing or re-running of reviews, or links to GitHub.
+- Login with GitHub allows or refuses a person; there are no roles, editing or re-running of reviews, or links to GitHub. The login flow has never run against the real GitHub.
 - The records do not say whether a run was a dry run, only whether the review was posted. A comment that was posted or updated but whose reply was lost is recorded as not posted. A review recorded as posted may since have been replaced on GitHub by a later one.
 
 **Reviews**
@@ -578,7 +593,7 @@ This repo follows the Anthropic AI Software Development Life Cycle. Every stage 
 |---|---|---|
 | M1 | Gateway, queue and one worker, end to end, locally in Docker Compose | Complete |
 | M2 | PostgreSQL, read-only API and a React/TypeScript dashboard | Complete |
-| M2 | GitHub App and GitHub login | Not started: [needs the owner](docs/07-github-app-todo.md) |
+| M2 | GitHub App and GitHub login | Built (M2-GA-1, M2-GA-2); [registering the app is the owner's step](docs/07-github-app-todo.md) |
 | M3 | Terraform, Kubernetes with queue-based autoscaling, and a CI/CD pipeline | Planned |
 | M4 | Observability (OpenTelemetry, Prometheus, Grafana), load testing and the write-up | Planned |
 
