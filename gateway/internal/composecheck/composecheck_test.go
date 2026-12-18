@@ -152,15 +152,14 @@ func TestCheckRejectsUnreadableFiles(t *testing.T) {
 	}
 }
 
-// The login variables belong to the api, which does not get them yet: no other
-// service may, and the check must already refuse them everywhere.
+// The login variables belong to the api: no other service may have them, and
+// the check refuses them on every one of the others.
 func TestAPIOnlyVariablesAreRefusedOnEveryService(t *testing.T) {
 	good := strings.ReplaceAll(string(readFile(t, "docker-compose.yml")), "\r\n", "\n")
 	targets := map[string]string{
 		"gateway":   "      WEBHOOK_SECRET: ${WEBHOOK_SECRET:-}\n",
 		"worker":    "      GITHUB_APP_ID: ${GITHUB_APP_ID:-}\n",
 		"postgres":  "      POSTGRES_USER: ${POSTGRES_USER:-reviewloop}\n",
-		"api":       "      DASHBOARD_TOKEN: ${DASHBOARD_TOKEN:-}\n",
 		"redis":     "      REDISCLI_AUTH: *redis-password\n",
 		"dashboard": "  dashboard:\n    build: ./dashboard\n",
 	}
@@ -200,6 +199,26 @@ func TestAllowListsKeepTheNewVariablesApart(t *testing.T) {
 	}
 	if !slices.Contains(Allowed["worker"], "GITHUB_APP_ID") {
 		t.Error("the worker must get GITHUB_APP_ID")
+	}
+}
+
+// The api gets all four login variables, each set from its own name, and loses
+// the check's approval if one is dropped.
+func TestAPIGetsTheLoginVariables(t *testing.T) {
+	good := strings.ReplaceAll(string(readFile(t, "docker-compose.yml")), "\r\n", "\n")
+	for _, variable := range APIOnly {
+		if !slices.Contains(Allowed["api"], variable) {
+			t.Errorf("the api must be allowed %s", variable)
+		}
+		line := "      " + variable + ": ${" + variable + ":-}\n"
+		bad := strings.Replace(good, line, "", 1)
+		if bad == good {
+			t.Fatalf("%q is not in the compose file", line)
+		}
+		problems := strings.Join(Check([]byte(bad)), "\n")
+		if !strings.Contains(problems, "api: "+variable+" is missing") {
+			t.Errorf("dropping %s from the api was not noticed: %q", variable, problems)
+		}
 	}
 }
 

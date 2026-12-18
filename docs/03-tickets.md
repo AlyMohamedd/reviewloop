@@ -269,7 +269,7 @@ Done when: the dashboard loads from Compose and shows the smoke test's review.
 ## M2-05 Documentation
 Acceptance criteria: README (run, variables, upgrade note, limitations, roadmap), worker README and spec describe what was built.
 
-## M2-GA GitHub App and login
+## M2-GA GitHub App and login (done by the two tickets below)
 The owner registered the app (docs/07-github-app-todo.md). Split in two tickets.
 
 ### M2-GA-1: GitHub App authentication in the worker
@@ -282,8 +282,11 @@ Acceptance criteria:
 - Tests with fakes (throwaway RSA key): JWT shape and expiry, both installation lookups, caching, refresh, 401, duplicate check with an app token (another bot's or a user's comment ignored), startup failure, fallback, app wins, redaction. Docs: README, worker README, spec, docs/07.
 - Done when: tests are green, and in a fresh clone `scripts/smoke.sh` passes with the placeholder setup (no key).
 
-### M2-GA-2: dashboard login with GitHub (not built)
+### M2-GA-2: dashboard login with GitHub
 Acceptance criteria:
-- The API reads `GITHUB_APP_CLIENT_ID`, `GITHUB_APP_CLIENT_SECRET`, `SESSION_SECRET` and `DASHBOARD_ALLOWED_LOGINS` (only the api service gets them; extend `composecheck.Allowed["api"]`), runs the OAuth web flow (callback `http://127.0.0.1:3000/auth/callback`), and signs in only the allowed logins, with a signed, HttpOnly session cookie.
-- `DASHBOARD_TOKEN` is replaced or kept only as an explicit fallback; all `/api` routes need a session; the dashboard page gets a login button.
-- Tests with a fake GitHub; README and docs updated.
+- The API reads `GITHUB_APP_CLIENT_ID`, `GITHUB_APP_CLIENT_SECRET`, `SESSION_SECRET` and `DASHBOARD_ALLOWED_LOGINS` (only the api service gets them; `composecheck.Allowed["api"]` lists them and every other service is refused them), runs the OAuth web flow (callback `http://127.0.0.1:3000/auth/callback`, state in a 10 minute HttpOnly cookie checked in constant time, nothing exchanged on a mismatch; the user token dropped at once, every outbound call with a short timeout, every error generic) and signs in only the allowed logins (case-insensitive, empty means nobody; others get 403), with a signed, HttpOnly, SameSite=Lax session cookie of 8 hours (no Secure flag: plain http on 127.0.0.1).
+- A missing, empty, short or `change-me` `SESSION_SECRET`, or a missing client ID or secret, turns the login off: the endpoints answer 503 and the API still starts.
+- `/api/*` accepts the bearer `DASHBOARD_TOKEN` (kept for scripts and tests) or a valid session whose login is still on the list, checked on every request. GET only, no CORS. `GET /auth/me`, `POST /auth/logout` (custom header against cross-site requests; GET refused). nginx proxies `/auth/` with the CSP and headers unchanged.
+- The dashboard has a "Sign in with GitHub" button next to the token entry, shows who is signed in, signs out in both modes and returns to the sign-in screen on a 401. In session mode no token is readable by the page.
+- Tests with a fake GitHub on loopback (state, allowlist, tampering, expiry, wrong secret, revocation, disabled login, timeouts, cookie attributes, logout, no secrets in logs or answers), composecheck and dashboard component tests; README, worker README, docs/07 and the spec updated.
+Done when: tests are green, and in a fresh clone `/auth/login` redirects to github.com with a state cookie, `/api` is 401 without credentials and works with the token, and the dashboard shows the sign-in button.

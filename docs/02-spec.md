@@ -106,7 +106,7 @@ One function: review(diff_text, metadata) returning a review result. Three imple
 | GITHUB_TOKEN | worker | Token with pull-request read and comment access. Used only when no GitHub App is configured |
 | GITHUB_APP_ID | worker | The GitHub App's ID. With the key below, the worker authenticates as the app |
 | GITHUB_APP_PRIVATE_KEY_PATH | compose, for the worker | Host path of the app's .pem file. Not an environment variable of any container: compose mounts the file read-only at /run/secrets/github-app.pem in the worker only. Empty mounts an empty placeholder (no key) |
-| GITHUB_APP_CLIENT_ID, GITHUB_APP_CLIENT_SECRET, SESSION_SECRET, DASHBOARD_ALLOWED_LOGINS | api (ticket M2-GA-2) | Dashboard login. In .env.example already; no service gets them yet, and only the api may |
+| GITHUB_APP_CLIENT_ID, GITHUB_APP_CLIENT_SECRET, SESSION_SECRET, DASHBOARD_ALLOWED_LOGINS | api (ticket M2-GA-2) | Dashboard login (M2-GA-2): the api reads them; no other service may get them |
 | ANTHROPIC_API_KEY | worker | Optional. Stub reviewer is used if unset |
 | REVIEW_PROVIDER | worker | Optional: stub, claude or gemini. Unset: Claude if ANTHROPIC_API_KEY is set, otherwise the stub. An unknown value, or a provider without its key, stops the worker at startup |
 | GEMINI_API_KEY | worker | Optional. Needed for REVIEW_PROVIDER=gemini. The free tier may use prompts to improve Google products |
@@ -134,7 +134,7 @@ One function: review(diff_text, metadata) returning a review result. Three imple
 
 # Milestone 2: records, API and dashboard
 
-Added to the above. Design: [06-plan-m2.md](06-plan-m2.md). The API's JSON shapes, limits and errors: [worker/README.md](../worker/README.md#api). GitHub App and login are not built ([07-github-app-todo.md](07-github-app-todo.md)).
+Added to the above. Design: [06-plan-m2.md](06-plan-m2.md). The API's JSON shapes, limits and errors: [worker/README.md](../worker/README.md#api). GitHub App authentication and the dashboard login are built (M2-GA-1, M2-GA-2); registering the app is the owner's step ([07-github-app-todo.md](07-github-app-todo.md)).
 
 ## Components
 

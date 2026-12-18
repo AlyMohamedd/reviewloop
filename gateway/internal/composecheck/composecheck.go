@@ -24,7 +24,8 @@ var Allowed = map[string][]string{
 	"worker": append([]string{"REDIS_URL", "REDIS_PASSWORD", "GITHUB_TOKEN", "REVIEW_PROVIDER",
 		"ANTHROPIC_API_KEY", "GEMINI_API_KEY", "GEMINI_MODEL", "REVIEW_DRY_RUN",
 		"GITHUB_APP_ID"}, database...),
-	"api":       append([]string{"DASHBOARD_TOKEN"}, database...),
+	"api": append([]string{"DASHBOARD_TOKEN", "GITHUB_APP_CLIENT_ID", "GITHUB_APP_CLIENT_SECRET",
+		"DASHBOARD_ALLOWED_LOGINS", "SESSION_SECRET"}, database...),
 	"dashboard": {},
 }
 
@@ -36,9 +37,8 @@ var Mounts = map[string][]string{
 }
 
 // APIOnly lists variables that belong to the API service alone (GitHub login of
-// the dashboard). The API does not read them yet, so no service is allowed
-// them today; when it does, add them to Allowed["api"]. Whatever Allowed says,
-// no other service may use them, and .env.example may carry them.
+// the dashboard, M2-GA-2). Allowed["api"] holds them; whatever Allowed says, no
+// other service may use them.
 var APIOnly = []string{"GITHUB_APP_CLIENT_ID", "GITHUB_APP_CLIENT_SECRET", "SESSION_SECRET",
 	"DASHBOARD_ALLOWED_LOGINS"}
 

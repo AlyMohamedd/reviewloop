@@ -3,7 +3,8 @@ import type { Counts, Loaded } from "./api";
 
 /** What every view needs to call the API. */
 export interface Session {
-  token: string;
+  /** The API token, or null when the HttpOnly session cookie is the credential. */
+  token: string | null;
   onUnauthorized: () => void;
 }
 
