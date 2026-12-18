@@ -23,6 +23,9 @@ class Job:
     head_sha: str
     action: str
     enqueued_at: str
+    # The GitHub App installation the webhook came from. Absent for repository
+    # webhooks; the worker then asks GitHub for the repository's installation.
+    installation_id: int | None = None
     # Not part of the payload: the consumer sets these for each delivery.
     attempt: int = 1
     last_attempt: bool = True  # if this one fails, there is no other
@@ -67,7 +70,10 @@ def parse_job(raw):
         if not valid:
             # The value is left out: it is untrusted and ends up in logs.
             raise InvalidPayload(f"missing or invalid field: {name}")
-    return Job(**values)
+    installation = data.get("installation_id")
+    if installation is not None and not (type(installation) is int and installation > 0):
+        raise InvalidPayload("invalid field: installation_id")
+    return Job(**values, installation_id=installation)
 
 
 def delivery_id_of(raw):

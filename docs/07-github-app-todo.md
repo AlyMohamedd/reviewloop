@@ -1,6 +1,6 @@
 # 07 To do by hand: GitHub App and login
 
-Nothing here has been built or registered. These are the owner's steps before the ticket M2-GA can start. The variable names below are proposals that the code **will** read; none is read today.
+These are the owner's steps for the GitHub App. **Status:** the worker half is built (ticket M2-GA-1, merged): the worker reads `GITHUB_APP_ID` and the key file, authenticates as the app, and carries the installation ID. The API and login half (M2-GA-2) is **still pending**: nothing reads `GITHUB_APP_CLIENT_ID`, `GITHUB_APP_CLIENT_SECRET`, `SESSION_SECRET` or `DASHBOARD_ALLOWED_LOGINS` yet (they are in `.env.example`, and no service gets them).
 
 ## 1. Register the app
 GitHub, Settings, Developer settings, GitHub Apps, New GitHub App.
@@ -24,13 +24,17 @@ Subscribe to the **Pull request** event only. Install the app only on the reposi
 ## 4. Environment variables the code will expect
 | Variable | Value |
 |---|---|
-| `GITHUB_APP_ID` | The app's ID |
-| `GITHUB_APP_PRIVATE_KEY_PATH` | Path of the `.pem` file, mounted read-only into the worker |
-| `GITHUB_APP_CLIENT_ID` | For login |
-| `GITHUB_APP_CLIENT_SECRET` | For login |
+| `GITHUB_APP_ID` | The app's ID. Read by the worker (done) |
+| `GITHUB_APP_PRIVATE_KEY_PATH` | Host path of the `.pem` file (forward slashes, also `C:/Users/me/key.pem`). Mounted read-only into the worker at `/run/secrets/github-app.pem` (done); never an environment variable |
+| `GITHUB_APP_CLIENT_ID` | For login. Read by the API (pending, M2-GA-2) |
+| `GITHUB_APP_CLIENT_SECRET` | For login (pending, M2-GA-2) |
+| `DASHBOARD_ALLOWED_LOGINS` | GitHub logins that may sign in (pending, M2-GA-2) |
+| `SESSION_SECRET` | Signs the login session (pending, M2-GA-2) |
 | `WEBHOOK_SECRET` | The secret from step 1 |
 
-## Code changes the ticket will have to cover
-- Installation tokens in place of `GITHUB_TOKEN`, and the installation ID carried in the job.
-- The duplicate-comment check uses `GET /user`, which an app token cannot call; without a change the check would be off.
-- Who may sign in to the dashboard, replacing the single `DASHBOARD_TOKEN`.
+With `GITHUB_APP_ID` and the key set, the app is used and `GITHUB_TOKEN` is ignored. Half of it (an ID without a readable key, or a key without an ID) stops the worker at startup with a message in `docker compose logs worker`. Install the app on the repositories, then set `REVIEW_DRY_RUN=false` to post.
+
+## Code changes
+- Done (M2-GA-1): installation tokens in place of `GITHUB_TOKEN`, and the installation ID carried in the job.
+- Done (M2-GA-1): the duplicate-comment check no longer uses `GET /user`; it recognises the app's own comment by its marker and its author `<slug>[bot]`.
+- Pending (M2-GA-2): who may sign in to the dashboard, replacing the single `DASHBOARD_TOKEN` (OAuth login with the client ID and secret, the allowed logins, a signed session).

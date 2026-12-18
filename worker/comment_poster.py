@@ -29,6 +29,7 @@ from dataclasses import dataclass
 import requests
 from urllib3.exceptions import HTTPError
 
+import github_auth
 from diff_fetcher import API_URL, API_VERSION, bearer_auth, rate_limit_headers
 from jobs import is_valid_repo, is_valid_sha
 
@@ -78,6 +79,12 @@ log = logging.getLogger("worker")
 
 class CommentError(RuntimeError):
     """The comment was not posted, or may not have been. The job should be retried."""
+
+
+class Unauthorized(CommentError):
+    """GitHub answered 401: the token was refused, possibly because it expired."""
+
+    unauthorized = True
 
 
 class RateLimited(CommentError):
@@ -212,9 +219,14 @@ def format_comment(review, job=None):
     return "\n\n".join(parts) + "\n"
 
 
-def publish_review(job, review, *, base_url=API_URL, comment_id=None):
+def publish_review(job, review, *, base_url=API_URL, comment_id=None, credentials=None):
     """Write the review to the pull request, over the comment comment_id if there
-    is one, or only log it in dry run. Returns whether it was written."""
+    is one, or only log it in dry run. Returns whether it was written.
+
+    In app mode the job's installation token is already held by credentials when
+    this runs (the lookup before the review fetched it), so no authentication
+    request is made here. A 401 drops the token and fails the job: the retry gets
+    a new one, and this stage's time is not extended."""
     body = format_comment(review, job)
     details = {"repo": job.repo, "pr_number": job.pr_number, "reviewer": review.reviewer,
                "findings": len(review.findings), "truncated": review.truncated,
@@ -225,12 +237,19 @@ def publish_review(job, review, *, base_url=API_URL, comment_id=None):
     # A live run never fetches the sample; this holds even if that changes.
     if review.sample:
         raise CommentError("refusing to post a review of the built-in sample diff")
-    token = os.environ.get("GITHUB_TOKEN", "").strip()
-    if not token:
+    if credentials is None:
+        credentials = github_auth.credentials(job)
+    if not credentials.available:
         raise CommentError("GITHUB_TOKEN is not set, so the comment cannot be posted")
+    token = credentials.token()
     if review.reviewer == "stub":
         log.warning("posting a stub review: no model was called", extra=details)
-    done = write_comment(job.repo, job.pr_number, body, token, comment_id, base_url=base_url)
+    try:
+        done = write_comment(job.repo, job.pr_number, body, token, comment_id,
+                             base_url=base_url)
+    except Unauthorized:
+        credentials.reject(token)
+        raise
     # The body may quote the diff, so a live run does not log it.
     log.info(f"review comment {done}", extra=details)
     return True
@@ -328,6 +347,8 @@ def _check_response(response, expected):
         log.warning("github rate limit reached", extra={"status": status, **limits})
         details = "".join(f" {name}={value}" for name, value in limits.items())
         raise RateLimited(f"GitHub rate limit reached: HTTP {status}{details}")
+    if status == 401:
+        raise Unauthorized("GitHub returned HTTP 401 to the comment (the token was refused)")
     raise CommentError(f"GitHub returned HTTP {status} to the comment")
 
 
@@ -342,30 +363,48 @@ class Earlier:
     stale: bool  # the job's head commit is no longer the pull request's
 
 
-def find_comment(job, *, base_url=API_URL, token=None, budget=LOOKUP_BUDGET,
+def find_comment(job, *, base_url=API_URL, token=None, credentials=None, budget=LOOKUP_BUDGET,
                  connect_timeout=LOOKUP_CONNECT_TIMEOUT,
                  read_timeout=LOOKUP_READ_TIMEOUT, max_pages=MAX_PAGES):
-    """The comment this token's account already has on the job's pull request, as
-    an Earlier, or None. In dry run nothing is requested.
+    """The comment this account already has on the job's pull request, as an
+    Earlier, or None. In dry run nothing is requested.
 
     Of several (one per head commit, before G-05) it is the newest, the one with
     the highest ID. When it is about another head commit than the job's, GitHub is
     also asked for the current head: a job that is behind must not replace it.
 
-    The account is the one GET /user reports for the token. If GitHub says that
-    endpoint is not available to this kind of token (403 or 404) the account is
-    unknown, so no comment can be called "ours": the check is off and None is
+    "This account" is, in app mode, the app's bot ("<slug>[bot]", the slug from
+    GET /app): a comment counts only if its author has that login, so another
+    bot's or a person's comment with the same marker is ignored. With a
+    GITHUB_TOKEN it is the user GET /user reports for the token. If GitHub says
+    that endpoint is not available to this kind of token (403 or 404) the account
+    is unknown, so no comment can be called "ours": the check is off and None is
     returned, with a warning. Any other failure raises, and the caller must not
     write: the comment might exist.
+
+    After a 401 in app mode the installation token is replaced once and the
+    lookup is repeated, within the same budget.
     """
     if is_dry_run():
         return None
-    if token is None:
-        token = os.environ.get("GITHUB_TOKEN", "").strip()
-    if not token:
+    if credentials is None:
+        credentials = (github_auth.TokenCredentials(token) if token is not None
+                       else github_auth.credentials(job))
+    if not credentials.available:
         # Nothing to look up with. Posting fails for the same reason, after the
         # review, as before.
         return None
+    give_up_at = time.monotonic() + budget
+
+    def look(current_token):
+        return _look(job, credentials, current_token, base_url, give_up_at, connect_timeout,
+                     read_timeout, max_pages)
+
+    return github_auth.with_refresh(credentials, look)
+
+
+def _look(job, credentials, token, base_url, give_up_at, connect_timeout, read_timeout,
+          max_pages):
     current = marker_for(job)
     # The marker of any head commit of this pull request, as a whole line.
     any_head = re.compile(re.escape(current.replace(job.head_sha.lower(), "HEAD"))
@@ -374,9 +413,12 @@ def find_comment(job, *, base_url=API_URL, token=None, budget=LOOKUP_BUDGET,
         auth = bearer_auth(token)
     except ValueError as exc:
         raise CommentError(str(exc)) from None
-    get = _Getter(auth, time.monotonic() + budget, connect_timeout, read_timeout)
+    get = _Getter(auth, give_up_at, connect_timeout, read_timeout)
 
-    owner = _token_owner(get, base_url)
+    if credentials.is_app:
+        owner = credentials.bot_login()
+    else:
+        owner = _token_owner(get, base_url)
     if owner is None:
         log.warning(
             "duplicate check is off: GitHub does not tell this token's account, so an "
@@ -430,6 +472,8 @@ class _Getter:
                 stream=True,
             ) as response:
                 status = response.status_code
+                if status == 401:
+                    raise Unauthorized("GitHub returned HTTP 401 (the token was refused)")
                 if status != 200:
                     limits = rate_limit_headers(response)
                     if limits is not None:
@@ -512,12 +556,19 @@ def _current_head(get, base_url, job):
 
 
 def _our_head(item, owner, any_head):
-    """The head commit a listed comment is about, if it is by the token's account
-    and starts with the marker of this pull request. Otherwise None."""
+    """The head commit a listed comment is about, if it is by our account (owner:
+    a numeric user id, or the app's bot login) and starts with the marker of this
+    pull request. Otherwise None."""
     if not isinstance(item, dict):
         return None
     user, body, number = item.get("user"), item.get("body"), item.get("id")
-    if not isinstance(user, dict) or type(user.get("id")) is not int or user["id"] != owner:
+    if not isinstance(user, dict):
+        return None
+    if isinstance(owner, str):
+        login = user.get("login")
+        if not isinstance(login, str) or login.lower() != owner.lower():
+            return None
+    elif type(user.get("id")) is not int or user["id"] != owner:
         return None
     if not isinstance(body, str) or type(number) is not int:
         return None

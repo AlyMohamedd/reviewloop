@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -17,6 +18,9 @@ type job struct {
 	HeadSHA    string `json:"head_sha"`
 	Action     string `json:"action"`
 	EnqueuedAt string `json:"enqueued_at"`
+	// The GitHub App installation that sent the webhook. Optional: webhooks
+	// of a repository, not of an app, have none, and the field is then left out.
+	InstallationID int64 `json:"installation_id,omitempty"`
 }
 
 // pullRequestEvent holds the parts of a pull_request payload the gateway reads.
@@ -29,6 +33,9 @@ type pullRequestEvent struct {
 			SHA string `json:"sha"`
 		} `json:"head"`
 	} `json:"pull_request"`
+	// Present when the webhook is delivered to a GitHub App. Kept raw so that a
+	// wrong type is reported as an invalid installation, not as bad JSON.
+	Installation json.RawMessage `json:"installation"`
 	// The base repository, which owns the pull request even when it comes from
 	// a fork.
 	Repository struct {
@@ -79,6 +86,11 @@ func mapEvent(event, deliveryID string, body []byte, now time.Time) (j job, igno
 		return job{}, "", errors.New("missing or invalid pull_request.head.sha")
 	}
 
+	installation, err := installationID(payload.Installation)
+	if err != nil {
+		return job{}, "", err
+	}
+
 	return job{
 		DeliveryID: deliveryID,
 		Repo:       payload.Repository.FullName,
@@ -86,7 +98,29 @@ func mapEvent(event, deliveryID string, body []byte, now time.Time) (j job, igno
 		HeadSHA:    pr.Head.SHA,
 		Action:     payload.Action,
 		EnqueuedAt: now.UTC().Format(time.RFC3339),
+
+		InstallationID: installation,
 	}, "", nil
+}
+
+// installationID reads installation.id: 0 when the webhook has no installation,
+// otherwise a positive integer, or an error.
+func installationID(raw json.RawMessage) (int64, error) {
+	if len(raw) == 0 || string(raw) == "null" {
+		return 0, nil
+	}
+	var installation struct {
+		ID json.RawMessage `json:"id"`
+	}
+	if err := json.Unmarshal(raw, &installation); err != nil {
+		return 0, errors.New("invalid installation.id")
+	}
+	// Parsed from the text, so that a string, a fraction or a boolean is refused.
+	id, err := strconv.ParseInt(string(installation.ID), 10, 64)
+	if err != nil || id <= 0 {
+		return 0, errors.New("invalid installation.id")
+	}
+	return id, nil
 }
 
 // validRepo reports whether name is "owner/name". The worker builds GitHub API

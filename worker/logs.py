@@ -1,5 +1,6 @@
 """Structured JSON logs, per-job log context and secret redaction."""
 
+import collections
 import contextlib
 import contextvars
 import json
@@ -14,11 +15,16 @@ REDACTED = "[REDACTED]"
 MAX_ERROR_LENGTH = 1000
 SECRET_VARIABLES = ("GITHUB_TOKEN", "ANTHROPIC_API_KEY", "GEMINI_API_KEY",
                     "WEBHOOK_SECRET", "REDIS_PASSWORD",
-                    "POSTGRES_PASSWORD", "DASHBOARD_TOKEN")
+                    "POSTGRES_PASSWORD", "DASHBOARD_TOKEN", "GITHUB_APP_CLIENT_SECRET",
+                    "SESSION_SECRET")
 
 _PATTERNS = [
     (re.compile(r"gh[pousr]_[A-Za-z0-9]{10,}"), REDACTED),
     (re.compile(r"github_pat_[A-Za-z0-9_]{20,}"), REDACTED),
+    # A JWT (the app's, as signed for GitHub) and a PEM private key.
+    (re.compile(r"eyJ[A-Za-z0-9_\-]{5,}\.[A-Za-z0-9_\-]{5,}\.[A-Za-z0-9_\-]*"), REDACTED),
+    (re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----.*?(?:-----END [A-Z ]*PRIVATE KEY-----|\Z)",
+                re.DOTALL), REDACTED),
     (re.compile(r"sk-ant-[A-Za-z0-9_\-]+"), REDACTED),
     # Google API keys, such as a Gemini key.
     (re.compile(r"AIza[A-Za-z0-9_\-]{20,}"), REDACTED),
@@ -34,8 +40,19 @@ _PATTERNS = [
 ]
 
 
+# Secrets made while running (installation tokens, JWTs), most recent last. A
+# bounded list: only what a log line or error could still quote.
+_runtime_secrets = collections.deque(maxlen=64)
+
+
+def register_secret(value):
+    """Have redact() remove value too, wherever it appears."""
+    if isinstance(value, str) and len(value) >= 4 and value not in _runtime_secrets:
+        _runtime_secrets.append(value)
+
+
 def _configured_secrets():
-    secrets = [os.environ.get(name, "") for name in SECRET_VARIABLES]
+    secrets = [os.environ.get(name, "") for name in SECRET_VARIABLES] + list(_runtime_secrets)
     try:
         password = urlsplit(os.environ.get("REDIS_URL", "")).password or ""
         secrets += [password, unquote(password)]

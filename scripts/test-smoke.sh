@@ -42,6 +42,7 @@ services:
     environment:
       REVIEW_DRY_RUN: "$1"
       GITHUB_TOKEN: "$2"
+      GITHUB_APP_ID: "${APP_ID_OVERRIDE:-}"
       ANTHROPIC_API_KEY: "$3"
       GEMINI_API_KEY: "${GEMINI_KEY_OVERRIDE:-}"
       REVIEW_PROVIDER: "${PROVIDER_OVERRIDE:-}"

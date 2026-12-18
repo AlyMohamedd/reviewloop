@@ -10,6 +10,8 @@ from urllib.parse import parse_qs, urlsplit
 _COMMENTS_PATH = re.compile(r"/repos/[^/]+/[^/]+/issues/\d+/comments")
 _COMMENT_PATH = re.compile(r"/repos/[^/]+/[^/]+/issues/comments/(\d+)")
 _PULL_PATH = re.compile(r"/repos/[^/]+/[^/]+/pulls/\d+")
+_REPO_INSTALLATION_PATH = re.compile(r"/repos/[^/]+/[^/]+/installation")
+_EXCHANGE_PATH = re.compile(r"/app/installations/(\d+)/access_tokens")
 
 
 @dataclass
@@ -37,7 +39,15 @@ class MockGitHub:
     `user_reply`) and an issue's comments (the stored `comments`, paginated by
     per_page and page with a Link header, or `list_reply`). A POST answered 201
     stores a comment authored by `user`; with `drop_post_reply` the connection
-    is closed after storing it, as with a lost reply."""
+    is closed after storing it, as with a lost reply.
+
+    GitHub App endpoints (M2-GA-1), recorded apart from the above, in
+    `app_requests` (GET /app, GET /repos/o/n/installation) and `exchanges`
+    (POST /app/installations/N/access_tokens, with the body-less request's
+    headers): they answer `app_slug`, `repo_installation` and a new token
+    "ghs_..." each time (`issued` counts them, `token_expires` is their expiry),
+    or `app_reply`, `installation_reply`, `exchange_reply`. A request carrying a
+    token in `revoked` is answered 401, whatever the path."""
 
     def __init__(self):
         self.reply = Reply()
@@ -55,6 +65,16 @@ class MockGitHub:
         self.patches = []  # (path, headers with lower-case names, body bytes)
         self.patch_reply = None
         self.drop_patch_reply = False
+        self.app_slug = "reviewloop-app"
+        self.repo_installation = 777
+        self.app_requests = []  # (path, headers with lower-case names)
+        self.exchanges = []  # (installation id, headers with lower-case names)
+        self.app_reply = None
+        self.installation_reply = None
+        self.exchange_reply = None
+        self.issued = 0
+        self.token_expires = "2099-01-01T00:00:00Z"
+        self.revoked = set()
         self._closing = threading.Event()
         mock = self
 
@@ -66,18 +86,35 @@ class MockGitHub:
 
             def do_GET(self):
                 headers = {name.lower(): value for name, value in self.headers.items()}
-                mock.requests.append((self.path, headers))
+                app_path = (self.path == "/app"
+                            or _REPO_INSTALLATION_PATH.fullmatch(self.path.split("?")[0]))
+                (mock.app_requests if app_path else mock.requests).append((self.path, headers))
                 self.close_connection = True
                 try:
-                    mock._send(self, mock._route(self.path, headers))
+                    mock._send(self, mock._unauthorized(headers) or mock._route(self.path, headers))
                 except OSError:
                     pass  # the client gave up
 
             def do_POST(self):
                 headers = {name.lower(): value for name, value in self.headers.items()}
                 body = self.rfile.read(int(headers.get("content-length", 0)))
-                mock.posts.append((self.path, headers, body))
                 self.close_connection = True
+                exchange = _EXCHANGE_PATH.fullmatch(self.path)
+                if exchange:
+                    mock.exchanges.append((int(exchange[1]), headers))
+                    try:
+                        mock._send(self, mock._exchange())
+                    except OSError:
+                        pass
+                    return
+                mock.posts.append((self.path, headers, body))
+                denied = mock._unauthorized(headers)
+                if denied:
+                    try:
+                        mock._send(self, denied)
+                    except OSError:
+                        pass
+                    return
                 if mock.post_reply.status == 201:
                     # Like GitHub's, a new ID is higher than every earlier one.
                     ids = [c["id"] for c in mock.comments if isinstance(c, dict) and "id" in c]
@@ -95,6 +132,13 @@ class MockGitHub:
             body = handler.rfile.read(int(headers.get("content-length", 0)))
             mock.patches.append((handler.path, headers, body))
             handler.close_connection = True
+            denied = mock._unauthorized(headers)
+            if denied:
+                try:
+                    mock._send(handler, denied)
+                except OSError:
+                    pass
+                return
             found = _COMMENT_PATH.fullmatch(handler.path)
             stored = next((c for c in mock.comments if isinstance(c, dict)
                            and found and c.get("id") == int(found[1])), None)
@@ -115,8 +159,31 @@ class MockGitHub:
         self._server.daemon_threads = True
         self.url = f"http://127.0.0.1:{self._server.server_address[1]}"
 
+    def _unauthorized(self, headers):
+        token = headers.get("authorization", "").removeprefix("Bearer ")
+        if token in self.revoked:
+            return Reply(status=401, body=b'{"message": "Bad credentials"}',
+                         content_type="application/json")
+        return None
+
+    def _exchange(self):
+        if self.exchange_reply:
+            return self.exchange_reply
+        self.issued += 1
+        token = f"ghs_{self.issued:04d}" + "x" * 30
+        return Reply(status=201, content_type="application/json", body=json.dumps(
+            {"token": token, "expires_at": self.token_expires}).encode())
+
     def _route(self, target, headers):
         url = urlsplit(target)
+        if url.path == "/app":
+            return self.app_reply or Reply(
+                body=json.dumps({"slug": self.app_slug, "id": 1}).encode(),
+                content_type="application/json")
+        if _REPO_INSTALLATION_PATH.fullmatch(url.path):
+            return self.installation_reply or Reply(
+                body=json.dumps({"id": self.repo_installation}).encode(),
+                content_type="application/json")
         if _PULL_PATH.fullmatch(url.path) and headers.get("accept", "").endswith("+json"):
             return self.pull_reply or Reply(
                 body=json.dumps({"head": {"sha": self.head_sha}}).encode(),

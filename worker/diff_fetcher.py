@@ -55,6 +55,12 @@ class DiffFetchError(RuntimeError):
     """The diff could not be fetched. The job should be retried."""
 
 
+class Unauthorized(DiffFetchError):
+    """GitHub answered 401: the token was refused, possibly because it expired."""
+
+    unauthorized = True
+
+
 class RateLimited(DiffFetchError):
     """GitHub refused the request because of a rate limit."""
 
@@ -294,6 +300,8 @@ def _check_response(response):
             log.warning("github rate limit reached", extra={"status": status, **limits})
             details = "".join(f" {name}={value}" for name, value in limits.items())
             raise RateLimited(f"GitHub rate limit reached: HTTP {status}{details}")
+        if status == 401:
+            raise Unauthorized("GitHub returned HTTP 401 (the token was refused)")
         hint = ""
         if status == 404:
             hint = " (no such pull request, or no access to it)"

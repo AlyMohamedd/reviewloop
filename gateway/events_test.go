@@ -222,3 +222,74 @@ func TestJobContractJSON(t *testing.T) {
 		t.Errorf("job JSON = %s\nwant %s", got, want)
 	}
 }
+
+// withInstallation returns the opened fixture with an installation object.
+func withInstallation(t *testing.T, installation any) string {
+	t.Helper()
+	var payload map[string]any
+	if err := json.Unmarshal([]byte(fixture(t, "pull_request.opened")), &payload); err != nil {
+		t.Fatalf("decode fixture: %v", err)
+	}
+	payload["installation"] = installation
+	data, err := json.Marshal(payload)
+	if err != nil {
+		t.Fatalf("encode payload: %v", err)
+	}
+	return string(data)
+}
+
+// M2-GA-1: the installation of a GitHub App webhook travels in the job.
+func TestInstallationIDIsCarriedWhenPresent(t *testing.T) {
+	mapped, ignored, err := mapEvent("pull_request", "d-1",
+		[]byte(withInstallation(t, map[string]any{"id": 98765, "node_id": "x"})), testNow)
+	if err != nil || ignored != "" {
+		t.Fatalf("mapEvent: ignored %q, err %v", ignored, err)
+	}
+	if mapped.InstallationID != 98765 {
+		t.Errorf("InstallationID = %d, want 98765", mapped.InstallationID)
+	}
+	got, _ := json.Marshal(mapped)
+	if !strings.Contains(string(got), `"installation_id":98765`) {
+		t.Errorf("job JSON %s lacks installation_id", got)
+	}
+}
+
+func TestInstallationIDIsLeftOutWhenAbsent(t *testing.T) {
+	for name, body := range map[string]string{
+		"no installation": fixture(t, "pull_request.opened"),
+		"null":            withInstallation(t, nil),
+	} {
+		t.Run(name, func(t *testing.T) {
+			mapped, _, err := mapEvent("pull_request", "d-1", []byte(body), testNow)
+			if err != nil {
+				t.Fatalf("mapEvent: %v", err)
+			}
+			got, _ := json.Marshal(mapped)
+			if mapped.InstallationID != 0 || strings.Contains(string(got), "installation") {
+				t.Errorf("job JSON = %s, want no installation_id", got)
+			}
+		})
+	}
+}
+
+func TestInvalidInstallationIDIsRejected(t *testing.T) {
+	for name, installation := range map[string]any{
+		"zero":       map[string]any{"id": 0},
+		"negative":   map[string]any{"id": -4},
+		"string":     map[string]any{"id": "12"},
+		"fraction":   map[string]any{"id": 1.5},
+		"boolean":    map[string]any{"id": true},
+		"no id":      map[string]any{},
+		"null id":    map[string]any{"id": nil},
+		"not object": 12,
+		"too large":  map[string]any{"id": 1e30},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, ignored, err := mapEvent("pull_request", "d-1",
+				[]byte(withInstallation(t, installation)), testNow)
+			if err == nil || ignored != "" || !strings.Contains(err.Error(), "installation.id") {
+				t.Errorf("ignored %q, err %v; want an installation.id error", ignored, err)
+			}
+		})
+	}
+}

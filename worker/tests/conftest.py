@@ -14,6 +14,7 @@ import uuid
 import pytest
 import redis
 
+import github_auth
 from consumer import DEAD_STREAM, GROUP, JOB_STREAM, Consumer, Stop, connect
 from mock_github import MockGitHub
 
@@ -32,8 +33,12 @@ def clean_environment(monkeypatch):
                  "NETRC",
                  "REDIS_URL", "REDIS_PASSWORD",
                  "POSTGRES_PASSWORD", "POSTGRES_HOST", "POSTGRES_PORT", "POSTGRES_USER",
-                 "POSTGRES_DB", "DASHBOARD_TOKEN"):
+                 "POSTGRES_DB", "DASHBOARD_TOKEN", "GITHUB_APP_ID", "GITHUB_APP_CLIENT_ID",
+                 "GITHUB_APP_CLIENT_SECRET", "GITHUB_APP_PRIVATE_KEY_PATH",
+                 "DASHBOARD_ALLOWED_LOGINS", "SESSION_SECRET"):
         monkeypatch.delenv(name, raising=False)
+    # No app unless a test sets one up.
+    github_auth.set_app(None)
     monkeypatch.setenv("NO_PROXY", "127.0.0.1,localhost")
 
 
