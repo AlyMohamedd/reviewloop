@@ -1,0 +1,92 @@
+# Default values for the ReviewLoop chart. None of these is a secret: secrets are
+# read from a Kubernetes Secret that already exists (secrets.existingSecret).
+# See docs/09-deploy.md for how to create it.
+
+images:
+  # Placeholders: the release workflow pushes to ghcr.io/<owner>/reviewloop-<name>.
+  # Set images.registry to your own. The tag defaults to the chart's appVersion.
+  registry: ghcr.io/your-account
+  tag: ""
+  pullPolicy: IfNotPresent
+  redis: redis:7-alpine
+  postgres: postgres:17-alpine
+imagePullSecrets: []
+
+# One Secret, made by hand or by Terraform, never by this chart and never from a
+# file in the repository. Each container reads only its own keys from it:
+#   WEBHOOK_SECRET REDIS_PASSWORD POSTGRES_PASSWORD DASHBOARD_TOKEN SESSION_SECRET
+#   GITHUB_APP_CLIENT_ID GITHUB_APP_CLIENT_SECRET GITHUB_TOKEN ANTHROPIC_API_KEY
+#   GEMINI_API_KEY github-app.pem
+# Keys that are not needed may be left out.
+secrets:
+  existingSecret: reviewloop-secrets
+
+# Safe default: log reviews, post nothing. "false" posts real comments.
+reviewDryRun: "true"
+reviewProvider: ""        # stub, claude or gemini; empty: by the keys present
+geminiModel: ""
+
+worker:
+  replicas: 1
+  # GitHub App authentication. With enabled: true, set appId; the Secret's
+  # github-app.pem key is mounted read-only into the worker only.
+  githubApp:
+    enabled: false
+    appId: ""
+  resources:
+    requests: {cpu: 100m, memory: 256Mi}
+    limits: {cpu: "1", memory: 1Gi}
+
+gateway:
+  replicas: 1
+  # The gateway may hold up to 128 MiB of request bodies at once (spec, memory
+  # limit), so the memory limit is above that.
+  resources:
+    requests: {cpu: 50m, memory: 64Mi}
+    limits: {cpu: 500m, memory: 512Mi}
+
+api:
+  replicas: 1
+  dashboardAllowedLogins: ""
+  resources:
+    requests: {cpu: 50m, memory: 128Mi}
+    limits: {cpu: 500m, memory: 256Mi}
+
+dashboard:
+  replicas: 1
+  # DNS server nginx asks for the api's address (the cluster DNS service).
+  resolver: kube-dns.kube-system.svc.cluster.local
+  resources:
+    requests: {cpu: 20m, memory: 32Mi}
+    limits: {cpu: 200m, memory: 128Mi}
+
+redis:
+  storage: 1Gi
+  storageClassName: ""
+  resources:
+    requests: {cpu: 50m, memory: 128Mi}
+    limits: {cpu: 500m, memory: 256Mi}
+
+postgres:
+  user: reviewloop
+  database: reviewloop
+  storage: 5Gi
+  storageClassName: ""
+  resources:
+    requests: {cpu: 100m, memory: 256Mi}
+    limits: {cpu: "1", memory: 1Gi}
+
+# Only the gateway's webhook path is published, and only through this Ingress.
+ingress:
+  enabled: true
+  className: ""
+  host: reviewloop.example.com
+  # TLS: name of an existing TLS Secret (for example made by cert-manager).
+  tlsSecretName: ""
+  annotations: {}
+
+networkPolicy:
+  enabled: true
+  # Labels of the namespace where the ingress controller runs.
+  ingressControllerNamespaceLabels:
+    kubernetes.io/metadata.name: ingress-nginx

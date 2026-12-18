@@ -1,0 +1,91 @@
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: redis
+  labels: {{- include "rl.labels" (dict "root" . "name" "redis") | nindent 4 }}
+spec:
+  serviceName: redis
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: redis
+  template:
+    metadata:
+      labels: {{- include "rl.labels" (dict "root" . "name" "redis") | nindent 8 }}
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 999
+        runAsGroup: 1000
+        fsGroup: 1000
+      containers:
+        - name: redis
+          image: {{ .Values.images.redis }}
+          imagePullPolicy: {{ .Values.images.pullPolicy }}
+          env:
+            {{- include "rl.secretEnv" (dict "root" . "name" "REDIS_PASSWORD" "key" "REDIS_PASSWORD") | replace "name: REDIS_PASSWORD" "name: REDISCLI_AUTH" | nindent 12 }}
+          # As in docker-compose.yml: the password reaches the server on standard
+          # input, so it is in no process's arguments.
+          command:
+            - /bin/sh
+            - -c
+            - |
+              case "$REDISCLI_AUTH" in
+                *[[:cntrl:]]*)
+                  echo "REDIS_PASSWORD must not contain tabs, line breaks or other control characters" >&2
+                  exit 1 ;;
+              esac
+              escaped=$(printf '%s\n' "$REDISCLI_AUTH" | sed 's/[\\"]/\\&/g')
+              exec redis-server - <<EOF
+              requirepass "$escaped"
+              appendonly yes
+              appendfsync everysec
+              dir /data
+              EOF
+          ports:
+            - name: redis
+              containerPort: 6379
+          readinessProbe:
+            exec:
+              command: ["/bin/sh", "-c", "redis-cli ping | grep -qx PONG"]
+            periodSeconds: 5
+            timeoutSeconds: 3
+          livenessProbe:
+            exec:
+              command: ["/bin/sh", "-c", "redis-cli ping | grep -qx PONG"]
+            initialDelaySeconds: 10
+            periodSeconds: 10
+            timeoutSeconds: 3
+          resources: {{- toYaml .Values.redis.resources | nindent 12 }}
+          securityContext:
+            readOnlyRootFilesystem: true
+            {{- include "rl.containerSecurity" . | nindent 12 }}
+          volumeMounts:
+            - name: data
+              mountPath: /data
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        accessModes: ["ReadWriteOnce"]
+        {{- with .Values.redis.storageClassName }}
+        storageClassName: {{ . }}
+        {{- end }}
+        resources:
+          requests:
+            storage: {{ .Values.redis.storage }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: redis
+  labels: {{- include "rl.labels" (dict "root" . "name" "redis") | nindent 4 }}
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: redis
+  ports:
+    - name: redis
+      port: 6379
+      targetPort: redis

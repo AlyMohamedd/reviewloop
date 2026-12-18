@@ -1,0 +1,78 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: api
+  labels: {{- include "rl.labels" (dict "root" . "name" "api") | nindent 4 }}
+spec:
+  replicas: {{ .Values.api.replicas }}
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: api
+  template:
+    metadata:
+      labels: {{- include "rl.labels" (dict "root" . "name" "api") | nindent 8 }}
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+      {{- include "rl.pullSecrets" . | nindent 6 }}
+      containers:
+        - name: api
+          image: {{ include "rl.image" (dict "Values" .Values "Chart" .Chart "name" "worker") }}
+          imagePullPolicy: {{ .Values.images.pullPolicy }}
+          command: ["python", "api.py"]
+          ports:
+            - name: http
+              containerPort: 8081
+          env:
+            {{- include "rl.secretEnv" (dict "root" . "name" "DASHBOARD_TOKEN" "optional" true) | nindent 12 }}
+            {{- include "rl.secretEnv" (dict "root" . "name" "GITHUB_APP_CLIENT_ID" "optional" true) | nindent 12 }}
+            {{- include "rl.secretEnv" (dict "root" . "name" "GITHUB_APP_CLIENT_SECRET" "optional" true) | nindent 12 }}
+            - name: DASHBOARD_ALLOWED_LOGINS
+              value: {{ .Values.api.dashboardAllowedLogins | quote }}
+            {{- include "rl.secretEnv" (dict "root" . "name" "SESSION_SECRET" "optional" true) | nindent 12 }}
+            {{- include "rl.secretEnv" (dict "root" . "name" "POSTGRES_PASSWORD") | nindent 12 }}
+            - name: POSTGRES_HOST
+              value: postgres
+            - name: POSTGRES_PORT
+              value: "5432"
+            - name: POSTGRES_USER
+              value: {{ .Values.postgres.user | quote }}
+            - name: POSTGRES_DB
+              value: {{ .Values.postgres.database | quote }}
+          readinessProbe:
+            httpGet: {path: /healthz, port: http}
+            periodSeconds: 5
+            timeoutSeconds: 3
+          livenessProbe:
+            httpGet: {path: /healthz, port: http}
+            initialDelaySeconds: 10
+            periodSeconds: 10
+            timeoutSeconds: 3
+            failureThreshold: 3
+          resources: {{- toYaml .Values.api.resources | nindent 12 }}
+          securityContext:
+            readOnlyRootFilesystem: true
+            {{- include "rl.containerSecurity" . | nindent 12 }}
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: tmp
+          emptyDir: {sizeLimit: 64Mi}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: api
+  labels: {{- include "rl.labels" (dict "root" . "name" "api") | nindent 4 }}
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: api
+  ports:
+    - name: http
+      port: 8081
+      targetPort: http

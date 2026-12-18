@@ -1,0 +1,94 @@
+{{- if .Values.worker.githubApp.enabled }}
+{{- $_ := required "worker.githubApp.appId is required when worker.githubApp.enabled is true" .Values.worker.githubApp.appId }}
+{{- end }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: worker
+  labels: {{- include "rl.labels" (dict "root" . "name" "worker") | nindent 4 }}
+spec:
+  replicas: {{ .Values.worker.replicas }}
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: worker
+  template:
+    metadata:
+      labels: {{- include "rl.labels" (dict "root" . "name" "worker") | nindent 8 }}
+    spec:
+      automountServiceAccountToken: false
+      # The job deadline is 40 s; let a job in flight finish on shutdown.
+      terminationGracePeriodSeconds: 45
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+      {{- include "rl.pullSecrets" . | nindent 6 }}
+      containers:
+        - name: worker
+          image: {{ include "rl.image" (dict "Values" .Values "Chart" .Chart "name" "worker") }}
+          imagePullPolicy: {{ .Values.images.pullPolicy }}
+          env:
+            - name: REDIS_URL
+              value: redis://redis:6379/0
+            {{- include "rl.secretEnv" (dict "root" . "name" "REDIS_PASSWORD") | nindent 12 }}
+            {{- include "rl.secretEnv" (dict "root" . "name" "GITHUB_TOKEN" "optional" true) | nindent 12 }}
+            - name: GITHUB_APP_ID
+              value: {{ .Values.worker.githubApp.appId | quote }}
+            - name: REVIEW_PROVIDER
+              value: {{ .Values.reviewProvider | quote }}
+            {{- include "rl.secretEnv" (dict "root" . "name" "ANTHROPIC_API_KEY" "optional" true) | nindent 12 }}
+            {{- include "rl.secretEnv" (dict "root" . "name" "GEMINI_API_KEY" "optional" true) | nindent 12 }}
+            - name: GEMINI_MODEL
+              value: {{ .Values.geminiModel | quote }}
+            - name: REVIEW_DRY_RUN
+              value: {{ .Values.reviewDryRun | quote }}
+            {{- include "rl.secretEnv" (dict "root" . "name" "POSTGRES_PASSWORD") | nindent 12 }}
+            - name: POSTGRES_HOST
+              value: postgres
+            - name: POSTGRES_PORT
+              value: "5432"
+            - name: POSTGRES_USER
+              value: {{ .Values.postgres.user | quote }}
+            - name: POSTGRES_DB
+              value: {{ .Values.postgres.database | quote }}
+          # The worker has no port. Both probes check that it can reach Redis,
+          # with the same client code and variables as the worker itself.
+          readinessProbe:
+            exec: &redisping
+              command:
+                - python
+                - -c
+                - "import os, consumer; consumer.connect(os.environ['REDIS_URL'], os.environ.get('REDIS_PASSWORD', '')).ping()"
+            periodSeconds: 10
+            timeoutSeconds: 8
+          livenessProbe:
+            exec: *redisping
+            initialDelaySeconds: 20
+            periodSeconds: 30
+            timeoutSeconds: 8
+            failureThreshold: 4
+          resources: {{- toYaml .Values.worker.resources | nindent 12 }}
+          securityContext:
+            readOnlyRootFilesystem: true
+            {{- include "rl.containerSecurity" . | nindent 12 }}
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+            {{- if .Values.worker.githubApp.enabled }}
+            - name: github-app-key
+              mountPath: /run/secrets/github-app.pem
+              subPath: github-app.pem
+              readOnly: true
+            {{- end }}
+      volumes:
+        - name: tmp
+          emptyDir: {sizeLimit: 64Mi}
+        {{- if .Values.worker.githubApp.enabled }}
+        - name: github-app-key
+          secret:
+            secretName: {{ .Values.secrets.existingSecret }}
+            defaultMode: 0400
+            items:
+              - key: github-app.pem
+                path: github-app.pem
+        {{- end }}
