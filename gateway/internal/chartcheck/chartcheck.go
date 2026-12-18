@@ -20,9 +20,9 @@ import (
 // Doc is one rendered Kubernetes object.
 type Doc = map[string]any
 
-// DashboardSettings are the dashboard's only variables: settings of its proxy,
+// DashboardSettings is the dashboard's only variable: setting of its proxy,
 // no secrets (the dashboard gets none in Compose either).
-var DashboardSettings = []string{"NGINX_RESOLVER", "API_UPSTREAM"}
+var DashboardSettings = []string{"API_UPSTREAM"}
 
 // extra are settings a Kubernetes workload has that its Compose service does not.
 var extra = map[string][]string{

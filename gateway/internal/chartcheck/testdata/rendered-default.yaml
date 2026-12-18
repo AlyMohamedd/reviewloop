@@ -230,13 +230,12 @@ spec:
           ports:
             - name: http
               containerPort: 3000
-          # No secrets here: the dashboard holds none. These two are settings of
-          # its proxy (ticket M3-02).
+          # No secrets here: the dashboard holds none. API_UPSTREAM is a setting of
+          # its proxy (ticket M3-02). nginx does not use search domains, so the
+          # name is the full one; the DNS server comes from /etc/resolv.conf.
           env:
-            - name: NGINX_RESOLVER
-              value: "kube-dns.kube-system.svc.cluster.local"
             - name: API_UPSTREAM
-              value: http://api:8081
+              value: http://api.reviewloop.svc.cluster.local:8081
           readinessProbe:
             httpGet: {path: /healthz, port: http}
             periodSeconds: 5
