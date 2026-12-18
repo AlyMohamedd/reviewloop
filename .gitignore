@@ -30,3 +30,4 @@ dashboard/dist/
 # GitHub App private keys (the empty placeholder stays tracked)
 *.pem
 !secrets/github-app-key-placeholder.pem
+.chart-check.*/
