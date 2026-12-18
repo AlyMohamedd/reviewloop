@@ -584,8 +584,20 @@ This repo follows the Anthropic AI Software Development Life Cycle. Every stage 
 | Intent | [docs/01-intent.md](docs/01-intent.md) |
 | Spec | [docs/02-spec.md](docs/02-spec.md) |
 | Tickets | [docs/03-tickets.md](docs/03-tickets.md) |
-| Plans | [docs/04-plan-m1.md](docs/04-plan-m1.md), [docs/06-plan-m2.md](docs/06-plan-m2.md) |
+| Plans | [docs/04-plan-m1.md](docs/04-plan-m1.md), [docs/06-plan-m2.md](docs/06-plan-m2.md), [docs/08-plan-m3.md](docs/08-plan-m3.md) |
+| Deploying | [docs/09-deploy.md](docs/09-deploy.md) |
 | Build log | [docs/PROGRESS.md](docs/PROGRESS.md) |
+
+## Kubernetes, Terraform and CI/CD (Milestone 3)
+
+Nothing in this section has touched a real cloud account.
+
+- `deploy/helm/reviewloop`: a Helm chart for all six services. Each gets only its own variables (the same lists as Compose), secrets come from one existing Kubernetes Secret, every container has requests, limits, probes and a locked-down security context, and NetworkPolicies allow only the gateway from outside and Redis and Postgres only from their clients. `REVIEW_DRY_RUN` is `"true"` unless you change it.
+- `deploy/terraform`: namespace, Secret and Helm release for any cluster you point a kubeconfig at. No cloud provider, no credentials. See its README for what it creates and a rough cost.
+- Checks that need no cluster: `bash scripts/check-chart.sh`, `bash scripts/check-terraform.sh`, `bash scripts/check-no-secrets.sh`, `bash scripts/check-workflows.sh`, `bash scripts/scan-images.sh` (Trivy). CI runs them all.
+- `bash scripts/test-k8s.sh` deploys to a throwaway kind cluster with the stub reviewer and removes it again (needs `kind`).
+- `.github/workflows/release.yml` builds, scans and pushes the images to `ghcr.io/<owner>` only when a `v*` tag is pushed, and needs no repository secret.
+- What you must do by hand to deploy for real, step by step with costs: [docs/09-deploy.md](docs/09-deploy.md).
 
 ## Roadmap
 
@@ -594,7 +606,7 @@ This repo follows the Anthropic AI Software Development Life Cycle. Every stage 
 | M1 | Gateway, queue and one worker, end to end, locally in Docker Compose | Complete |
 | M2 | PostgreSQL, read-only API and a React/TypeScript dashboard | Complete |
 | M2 | GitHub App and GitHub login | Built (M2-GA-1, M2-GA-2); [registering the app is the owner's step](docs/07-github-app-todo.md) |
-| M3 | Terraform, Kubernetes with queue-based autoscaling, and a CI/CD pipeline | Planned |
+| M3 | Terraform, Kubernetes and a CI/CD pipeline | Built and checked offline and on a local kind cluster; [deploying for real is the owner's step](docs/09-deploy.md). Autoscaling on queue depth moves to M4 |
 | M4 | Observability (OpenTelemetry, Prometheus, Grafana), load testing and the write-up | Planned |
 
 ## Author
