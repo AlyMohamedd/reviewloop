@@ -1,0 +1,72 @@
+# Ticket M3-07: build, scan and push the three images when a version tag is pushed.
+#
+# Runs ONLY for tags like v1.2.3 (or v1.2.3-rc.1). It never runs for branches or
+# pull requests, and it needs no repository secret: the run's own GITHUB_TOKEN
+# pushes to ghcr.io/<owner>, the registry placeholder of the chart (images.registry).
+# Merging this file does nothing until someone pushes a tag.
+#
+#   git tag v0.1.0 && git push origin v0.1.0
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: read
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    permissions:
+      contents: read
+      packages: write   # push to this repository owner's ghcr.io, nothing else
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Check the tag
+        run: |
+          case "$GITHUB_REF_NAME" in
+            v[0-9]*.[0-9]*.[0-9]*) ;;
+            *) echo "tag $GITHUB_REF_NAME is not like v1.2.3"; exit 1 ;;
+          esac
+          if ! printf '%s' "$GITHUB_REF_NAME" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$'; then
+            echo "tag $GITHUB_REF_NAME is not a version"; exit 1
+          fi
+
+      # The same gate as CI: no image is pushed unless the scan passes.
+      - name: Scan dependencies and images
+        run: bash scripts/scan-images.sh
+
+      - name: Package the Helm chart
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          helm package deploy/helm/reviewloop --version "$version" --app-version "$GITHUB_REF_NAME" --destination chart-out
+      - uses: actions/upload-artifact@v7
+        with:
+          name: helm-chart
+          path: chart-out/*.tgz
+          if-no-files-found: error
+
+      - name: Log in to ghcr.io
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ACTOR: ${{ github.actor }}
+        run: printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "$ACTOR" --password-stdin
+
+      - name: Build and push
+        env:
+          OWNER: ${{ github.repository_owner }}
+        run: |
+          owner=$(printf '%s' "$OWNER" | tr '[:upper:]' '[:lower:]')   # registry names are lower case
+          for pair in gateway:gateway worker:worker dashboard:dashboard; do
+            name=${pair%%:*}; dir=${pair##*:}
+            image="ghcr.io/$owner/reviewloop-$name:$GITHUB_REF_NAME"
+            docker build -t "$image" "$dir"
+            docker push "$image"
+            echo "pushed $image"
+          done
