@@ -39,3 +39,4 @@ dashboard/dist/
 *.tfvars
 !*.tfvars.example
 crash.log
+.k8s-test.*/
