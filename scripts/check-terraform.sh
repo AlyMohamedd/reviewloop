@@ -7,6 +7,7 @@ set -u -o pipefail
 cd "$(dirname "$0")/.." || exit 2
 ROOT=$(pwd -W 2>/dev/null || pwd)
 export MSYS_NO_PATHCONV=1
+PYTHON=python3; python3 -c "" >/dev/null 2>&1 || PYTHON=python
 MOCK=$(mktemp -d "$PWD/deploy/terraform/.mock.XXXXXX"); trap 'rm -rf "$MOCK"' EXIT
 tf() { # tf [docker -e options via ENVS] args...
   if command -v terraform >/dev/null; then (cd deploy/terraform && terraform "$@")
@@ -47,7 +48,7 @@ for v in "webhook_secret=short" "review_dry_run=maybe" "review_provider=openai";
   if tf plan -input=false -no-color -var "kubeconfig_path=$MOCKREL/kubeconfig" -var "$v" >/dev/null 2>&1; then echo "accepted: $v"; fail=1; else echo "refused: ${v%%=*}"; fi
 done
 echo "== no default for any secret, all of them sensitive"
-python - <<'PY' || fail=1
+"$PYTHON" - <<'PY' || fail=1
 import re, sys
 text = open("deploy/terraform/variables.tf", encoding="utf-8").read()
 blocks = re.findall(r'variable "(\w+)" \{(.*?)\n\}', text, re.S)
