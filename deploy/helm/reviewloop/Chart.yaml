@@ -1,0 +1,6 @@
+apiVersion: v2
+name: reviewloop
+description: ReviewLoop, an AI pull-request review service (gateway, worker, api, dashboard, Redis, Postgres)
+type: application
+version: 0.1.0
+appVersion: "0.1.0"

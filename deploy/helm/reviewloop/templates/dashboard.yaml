@@ -1,0 +1,59 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: dashboard
+  labels: {{- include "rl.labels" (dict "root" . "name" "dashboard") | nindent 4 }}
+spec:
+  replicas: {{ .Values.dashboard.replicas }}
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: dashboard
+  template:
+    metadata:
+      labels: {{- include "rl.labels" (dict "root" . "name" "dashboard") | nindent 8 }}
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 101
+        runAsGroup: 101
+      {{- include "rl.pullSecrets" . | nindent 6 }}
+      containers:
+        - name: dashboard
+          image: {{ include "rl.image" (dict "Values" .Values "Chart" .Chart "name" "dashboard") }}
+          imagePullPolicy: {{ .Values.images.pullPolicy }}
+          ports:
+            - name: http
+              containerPort: 3000
+          # No secrets here: the dashboard holds none. API_UPSTREAM is a setting of
+          # its proxy (ticket M3-02). nginx does not use search domains, so the
+          # name is the full one; the DNS server comes from /etc/resolv.conf.
+          env:
+            - name: API_UPSTREAM
+              value: http://api.{{ .Release.Namespace }}.svc.cluster.local:8081
+          readinessProbe:
+            httpGet: {path: /healthz, port: http}
+            periodSeconds: 5
+            timeoutSeconds: 3
+          livenessProbe:
+            httpGet: {path: /healthz, port: http}
+            initialDelaySeconds: 5
+            periodSeconds: 10
+            timeoutSeconds: 3
+          resources: {{- toYaml .Values.dashboard.resources | nindent 12 }}
+          securityContext:
+            {{- include "rl.containerSecurity" . | nindent 12 }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: dashboard
+  labels: {{- include "rl.labels" (dict "root" . "name" "dashboard") | nindent 4 }}
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: dashboard
+  ports:
+    - name: http
+      port: 3000
+      targetPort: http

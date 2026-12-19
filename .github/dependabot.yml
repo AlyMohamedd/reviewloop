@@ -1,0 +1,34 @@
+# Ticket M3-07: weekly update proposals. Dependabot only opens pull requests; a
+# person (or the owner's own workflow) merges them, after CI, including the Trivy scan.
+version: 2
+updates:
+  - package-ecosystem: gomod
+    directory: /gateway
+    schedule: {interval: weekly}
+    open-pull-requests-limit: 5
+  - package-ecosystem: pip
+    directory: /worker
+    schedule: {interval: weekly}
+    open-pull-requests-limit: 5
+  - package-ecosystem: npm
+    directory: /dashboard
+    schedule: {interval: weekly}
+    open-pull-requests-limit: 5
+  - package-ecosystem: docker
+    directory: /gateway
+    schedule: {interval: weekly}
+  - package-ecosystem: docker
+    directory: /worker
+    schedule: {interval: weekly}
+  - package-ecosystem: docker
+    directory: /dashboard
+    schedule: {interval: weekly}
+  - package-ecosystem: docker-compose
+    directory: /
+    schedule: {interval: weekly}
+  - package-ecosystem: github-actions
+    directory: /
+    schedule: {interval: weekly}
+  - package-ecosystem: terraform
+    directory: /deploy/terraform
+    schedule: {interval: weekly}

@@ -1,0 +1,22 @@
+# Ticket M3-06: new vulnerabilities appear without any commit, so the same scan
+# as in CI also runs every Monday. A failure here means: update the base image
+# or a dependency (Dependabot proposes most of them).
+name: Weekly scan
+
+on:
+  schedule:
+    - cron: "17 5 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  scan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: bash scripts/scan-images.sh

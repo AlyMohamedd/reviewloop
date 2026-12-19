@@ -30,3 +30,13 @@ dashboard/dist/
 # GitHub App private keys (the empty placeholder stays tracked)
 *.pem
 !secrets/github-app-key-placeholder.pem
+.chart-check.*/
+
+# Terraform
+.terraform/
+*.tfstate
+*.tfstate.*
+*.tfvars
+!*.tfvars.example
+crash.log
+.k8s-test.*/

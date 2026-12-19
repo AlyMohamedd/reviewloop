@@ -96,3 +96,58 @@ jobs:
       - run: npm test
       # Type check, then the production build.
       - run: npm run build
+
+  chart:
+    name: Kubernetes chart (helm, kubeconform, rules)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: gateway/go.mod
+          cache-dependency-path: gateway/go.sum
+      # helm is on the runner; kubeconform runs from its Docker image.
+      - run: bash scripts/check-chart.sh
+      - run: bash scripts/check-chart.sh --self-test
+
+  terraform:
+    name: Terraform (fmt, validate, mock plan)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: "1.9.8"
+          terraform_wrapper: false
+      # No cloud account, no cluster: the plan runs against a mock kubeconfig.
+      - run: bash scripts/check-terraform.sh
+
+  secrets:
+    name: no secret values in the repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: bash scripts/check-no-secrets.sh --self-test
+      - run: bash scripts/check-no-secrets.sh
+      # Rules for the workflows themselves (release only on tags, no secrets read).
+      - run: bash scripts/check-workflows.sh
+
+  scan:
+    name: image and dependency scan (Trivy)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      # Builds the three images, fails on a HIGH or CRITICAL finding with a fix.
+      - run: bash scripts/scan-images.sh

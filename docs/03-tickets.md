@@ -290,3 +290,43 @@ Acceptance criteria:
 - The dashboard has a "Sign in with GitHub" button next to the token entry, shows who is signed in, signs out in both modes and returns to the sign-in screen on a 401. In session mode no token is readable by the page.
 - Tests with a fake GitHub on loopback (state, allowlist, tampering, expiry, wrong secret, revocation, disabled login, timeouts, cookie attributes, logout, no secrets in logs or answers), composecheck and dashboard component tests; README, worker README, docs/07 and the spec updated.
 Done when: tests are green, and in a fresh clone `/auth/login` redirects to github.com with a state cookie, `/api` is 401 without credentials and works with the token, and the dashboard shows the sign-in button.
+
+## Milestone 3: Kubernetes, Terraform, CI/CD (plan: docs/08-plan-m3.md)
+
+## M3-01 Helm chart
+Acceptance criteria:
+1. `deploy/helm/reviewloop` renders Deployments for gateway, worker, api and dashboard, StatefulSets for redis and postgres, Services (ClusterIP only), and an Ingress for the gateway path `/webhooks/github` and health only.
+2. Each container gets exactly the variables of its Compose service (G-04), secrets by `secretKeyRef` from an existing Secret; no `envFrom`, no value in the chart; the app key is a read-only file volume in the worker only.
+3. `REVIEW_DRY_RUN` defaults to "true"; every container has requests, limits, readiness and liveness probes, runs non-root with no privilege escalation.
+Done when: `helm lint` and `helm template` pass and a test compares the per-service variables with `composecheck`.
+
+## M3-02 Dashboard works behind any DNS
+Acceptance criteria: the dashboard's nginx resolver and API upstream come from environment variables with the Compose values as defaults; Compose behaves as before (smoke test passes), the chart sets the cluster DNS.
+Done when: the dashboard image serves `/api` through Compose and the rendered config in the chart's values is used by the pod.
+
+## M3-03 Network policies
+Acceptance criteria: default-deny plus the allow rules in the plan; only the gateway is reachable from the ingress controller; Redis only from gateway and worker; Postgres only from worker and api; a test checks every rule.
+Done when: the rendered policies pass the test; on a local cluster with a policy-enforcing network, a denied connection fails (see M3-08, or reported as not verifiable).
+
+## M3-04 Chart checks
+Acceptance criteria: `scripts/check-chart.sh` runs helm lint, template with default and production-like values, kubeconform (strict), the per-service variable test, the invariants (dry run default, no NodePort or LoadBalancer, no hostPort, limits on all containers) and a scan that no secret value is in any tracked file.
+Done when: it passes from a fresh clone and fails on a planted bad value.
+
+## M3-05 Terraform
+Acceptance criteria: `deploy/terraform` with variables (no defaults for secrets, all `sensitive`), outputs, no provider credentials in code; README with what it creates and an estimated cost; `terraform fmt -check` and `validate` pass; a plan against a local cluster or with mocked providers.
+Done when: validate passes in a container and the plan lists only the expected objects.
+
+## M3-06 CI additions
+Acceptance criteria: CI runs the chart checks, Terraform fmt and validate, and a Trivy scan of the images; third-party actions pinned by major version like the existing ones; permissions read-only.
+Done when: the workflow file parses and every command in it was run locally.
+
+## M3-07 Release workflow and dependency updates
+Acceptance criteria: on tags `v*` only: build, scan, push to a registry placeholder with `GITHUB_TOKEN`; nothing runs on branches or pull requests; no repository secret needed to merge. `dependabot.yml` for gomod, pip, npm, docker, github-actions.
+Done when: the files are valid and a dry local build of all three images succeeds.
+
+## M3-08 Local cluster smoke test
+Acceptance criteria: on a kind cluster, the chart with the stub reviewer and dry run on passes a smoke test (signed webhook in, job processed, record in the API); the cluster and its images are deleted afterwards.
+Done when: `scripts/test-k8s.sh` passes, or the report says exactly why it could not run.
+
+## M3-09 Deploy docs and roadmap
+Acceptance criteria: `docs/09-deploy.md` lists every manual step (cloud account, cluster, domain and TLS, secrets, GitHub App webhook URL, first install) with cost, and what was not verified; README and roadmap updated.

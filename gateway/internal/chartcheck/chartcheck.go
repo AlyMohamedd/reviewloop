@@ -1,0 +1,245 @@
+// Package chartcheck checks the rendered Helm chart (deploy/helm/reviewloop)
+// against the rules of Milestone 3: each service gets only its own variables,
+// as in docker-compose.yml (composecheck.Allowed is the single list); secrets
+// only by secretKeyRef; resources, probes and a locked-down security context
+// on every container; nothing reachable but the gateway's webhook path.
+package chartcheck
+
+import (
+	"bytes"
+	"errors"
+	"fmt"
+	"io"
+	"slices"
+	"sort"
+
+	"github.com/AlyMohamedd/reviewloop/gateway/internal/composecheck"
+	"go.yaml.in/yaml/v3"
+)
+
+// Doc is one rendered Kubernetes object.
+type Doc = map[string]any
+
+// DashboardSettings is the dashboard's only variable: setting of its proxy,
+// no secrets (the dashboard gets none in Compose either).
+var DashboardSettings = []string{"API_UPSTREAM"}
+
+// extra are settings a Kubernetes workload has that its Compose service does not.
+var extra = map[string][]string{
+	"postgres": {"PGDATA"}, // a sub-directory of the volume, which holds lost+found
+}
+
+// secretNames are variables whose value must come from a Secret, by name inside
+// the container.
+var secretNames = []string{"WEBHOOK_SECRET", "REDIS_PASSWORD", "REDISCLI_AUTH", "POSTGRES_PASSWORD",
+	"DASHBOARD_TOKEN", "SESSION_SECRET", "GITHUB_APP_CLIENT_SECRET", "GITHUB_APP_CLIENT_ID",
+	"GITHUB_TOKEN", "ANTHROPIC_API_KEY", "GEMINI_API_KEY"}
+
+// keyName is the Secret key a variable reads, where it differs from its name.
+var keyName = map[string]string{"REDISCLI_AUTH": "REDIS_PASSWORD"}
+
+// Parse splits a rendered multi-document file.
+func Parse(data []byte) ([]Doc, error) {
+	var docs []Doc
+	dec := yaml.NewDecoder(bytes.NewReader(data))
+	for {
+		var doc Doc
+		err := dec.Decode(&doc)
+		if errors.Is(err, io.EOF) {
+			return docs, nil
+		}
+		if err != nil {
+			return nil, err
+		}
+		if len(doc) > 0 {
+			docs = append(docs, doc)
+		}
+	}
+}
+
+func get(v any, path ...string) any {
+	for _, key := range path {
+		m, ok := v.(map[string]any)
+		if !ok {
+			return nil
+		}
+		v = m[key]
+	}
+	return v
+}
+
+func str(v any) string { s, _ := v.(string); return s }
+
+func list(v any) []any { l, _ := v.([]any); return l }
+
+func name(d Doc) string { return str(get(d, "metadata", "name")) }
+
+// Check returns what is wrong with the rendered chart; nothing means it passes.
+// With defaults set, REVIEW_DRY_RUN must be "true" (the chart's default).
+func Check(docs []Doc, defaults bool) []string {
+	var problems []string
+	report := func(format string, args ...any) { problems = append(problems, fmt.Sprintf(format, args...)) }
+	seen := map[string]bool{}
+	for _, d := range docs {
+		kind := str(d["kind"])
+		switch kind {
+		case "Deployment", "StatefulSet":
+			seen[name(d)] = true
+			checkWorkload(d, defaults, report)
+		case "Service":
+			if t := str(get(d, "spec", "type")); t != "" && t != "ClusterIP" {
+				report("service %s: type %s, only ClusterIP is allowed", name(d), t)
+			}
+		case "Secret":
+			report("%s %s: the chart must not create Secrets", kind, name(d))
+		case "Ingress":
+			checkIngress(d, report)
+		case "NetworkPolicy", "PersistentVolumeClaim", "ConfigMap":
+		default:
+			report("unexpected kind %s %s", kind, name(d))
+		}
+	}
+	for service := range composecheck.Allowed {
+		if !seen[service] {
+			report("no workload for service %s", service)
+		}
+	}
+	sort.Strings(problems)
+	return problems
+}
+
+func checkWorkload(d Doc, defaults bool, report func(string, ...any)) {
+	svc := name(d)
+	allowed, known := composecheck.Allowed[svc]
+	if !known {
+		report("%s: unknown workload, add it to composecheck.Allowed", svc)
+		return
+	}
+	pod := get(d, "spec", "template", "spec")
+	for _, key := range []string{"hostNetwork", "hostPID", "hostIPC"} {
+		if get(pod, key) == true {
+			report("%s: %s is not allowed", svc, key)
+		}
+	}
+	if get(pod, "securityContext", "runAsNonRoot") != true {
+		report("%s: the pod must set runAsNonRoot", svc)
+	}
+	// Secret volumes: the worker's key file only.
+	for _, v := range list(get(pod, "volumes")) {
+		if get(v, "secret") != nil && svc != "worker" {
+			report("%s: only the worker may mount a Secret", svc)
+		}
+		if get(v, "hostPath") != nil {
+			report("%s: hostPath volumes are not allowed", svc)
+		}
+	}
+	containers := list(get(pod, "containers"))
+	if len(containers) != 1 {
+		report("%s: expected one container, found %d", svc, len(containers))
+	}
+	for _, c := range containers {
+		cname := str(get(c, "name"))
+		if get(c, "envFrom") != nil {
+			report("%s: envFrom is not allowed", svc)
+		}
+		want := map[string]bool{}
+		for _, v := range allowed {
+			if v == "REDIS_PASSWORD" && svc == "redis" {
+				v = "REDISCLI_AUTH"
+			}
+			want[v] = true
+		}
+		if svc == "dashboard" {
+			for _, v := range DashboardSettings {
+				want[v] = true
+			}
+		}
+		for _, v := range extra[svc] {
+			want[v] = true
+		}
+		got := map[string]Doc{}
+		for _, e := range list(get(c, "env")) {
+			em, _ := e.(map[string]any)
+			got[str(em["name"])] = em
+		}
+		for n, e := range got {
+			if !want[n] {
+				report("%s: must not receive %s", svc, n)
+			}
+			ref := get(e, "valueFrom", "secretKeyRef")
+			if slices.Contains(secretNames, n) {
+				if ref == nil {
+					report("%s: %s must come from a Secret (secretKeyRef), not a value", svc, n)
+					continue
+				}
+				if k := str(get(ref, "key")); k != cond(keyName[n] != "", keyName[n], n) {
+					report("%s: %s reads Secret key %q", svc, n, k)
+				}
+			} else if ref != nil {
+				report("%s: %s comes from a Secret but is not on the secret list", svc, n)
+			}
+			if get(e, "valueFrom") != nil && ref == nil {
+				report("%s: %s: only secretKeyRef is allowed in valueFrom", svc, n)
+			}
+		}
+		for n := range want {
+			if _, ok := got[n]; !ok {
+				report("%s: is missing %s", svc, n)
+			}
+		}
+		if defaults && svc == "worker" && str(get(got["REVIEW_DRY_RUN"], "value")) != "true" {
+			report("worker: REVIEW_DRY_RUN must default to \"true\"")
+		}
+		// Resources, probes, security context.
+		for _, kind := range []string{"requests", "limits"} {
+			for _, res := range []string{"cpu", "memory"} {
+				if get(c, "resources", kind, res) == nil {
+					report("%s/%s: resources.%s.%s is missing", svc, cname, kind, res)
+				}
+			}
+		}
+		for _, probe := range []string{"readinessProbe", "livenessProbe"} {
+			if get(c, probe) == nil {
+				report("%s/%s: %s is missing", svc, cname, probe)
+			}
+		}
+		if get(c, "securityContext", "allowPrivilegeEscalation") != false {
+			report("%s/%s: allowPrivilegeEscalation must be false", svc, cname)
+		}
+		if !slices.Contains(list(get(c, "securityContext", "capabilities", "drop")), any("ALL")) {
+			report("%s/%s: capabilities must drop ALL", svc, cname)
+		}
+		if get(c, "securityContext", "privileged") == true {
+			report("%s/%s: privileged is not allowed", svc, cname)
+		}
+		for _, p := range list(get(c, "ports")) {
+			if get(p, "hostPort") != nil {
+				report("%s/%s: hostPort is not allowed", svc, cname)
+			}
+		}
+		// The key file: read-only, at the fixed path, worker only.
+		for _, m := range list(get(c, "volumeMounts")) {
+			if str(get(m, "mountPath")) == composecheck.KeyTarget && (svc != "worker" || get(m, "readOnly") != true) {
+				report("%s: the key file is for the worker, read-only", svc)
+			}
+		}
+	}
+}
+
+func cond(c bool, a, b string) string {
+	if c {
+		return a
+	}
+	return b
+}
+
+func checkIngress(d Doc, report func(string, ...any)) {
+	for _, r := range list(get(d, "spec", "rules")) {
+		for _, p := range list(get(r, "http", "paths")) {
+			if str(get(p, "path")) != "/webhooks/github" || str(get(p, "backend", "service", "name")) != "gateway" {
+				report("ingress: only the gateway's /webhooks/github may be published, found %s -> %s",
+					str(get(p, "path")), str(get(p, "backend", "service", "name")))
+			}
+		}
+	}
+}
