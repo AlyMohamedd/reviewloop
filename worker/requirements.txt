@@ -8,4 +8,4 @@ pytest==9.2.0
 redis==8.2.0
 requests==2.34.2
 # Comes with requests; pinned because diff_fetcher.py uses read1 directly.
-urllib3==2.8.0
+urllib3==2.8.1
