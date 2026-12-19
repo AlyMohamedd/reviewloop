@@ -511,3 +511,9 @@ Running log of what each Milestone 1 ticket did, decisions made, and anything le
 ## M3-09 follow-up: GitHub App key route in docs/09
 
 - The first text of step 8 described patching the Secret by hand, which Terraform would undo on the next apply. It now says: give Terraform the key (from a file, through `TF_VAR_github_app_private_key`) and the app ID, and protect the state. Docs only.
+
+## M3 CI fix 1: golden render stale on the runner (PR #35)
+
+- Failure: CI job "Kubernetes chart" failed in `scripts/check-chart.sh` with "the golden render is stale" on both the push and pull_request runs; every other job (Go, worker, dashboard, Terraform, secrets, Trivy) passed. Cause: the script used the runner's preinstalled `helm`, whose version differs from the 3.16.2 that made the golden file, and the comparison is byte for byte. Locally it passed because the script fell back to the pinned Docker image.
+- Fix: `helm` now always runs from the pinned `alpine/helm:3.16.2` image (`HELM_FROM_PATH=1` opts out), so local and CI renders are identical; the script also prints the first 20 lines of the diff when the render is stale. The check itself is unchanged and no weaker (still byte-for-byte against the golden file).
+- Checked locally before the commit (tree copy): Go tests, pytest 1124 passed 1 skipped, dashboard 23 passed, chart, Terraform, workflow and Trivy scripts passed; the secret scan passed in the repository. Not checked: the runner itself (nothing may be pushed from here).

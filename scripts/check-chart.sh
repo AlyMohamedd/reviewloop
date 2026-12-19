@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Ticket M3-04: everything that can be checked about the Kubernetes chart without
-# a cluster. Uses helm and kubeconform from PATH, or their Docker images (helm
-# 3.16, kubeconform) when they are not installed. Needs Go for the rules.
+# a cluster. Uses helm 3.16.2 and kubeconform from their Docker images (kubeconform
+# from PATH if installed). Needs Go for the rules.
 #   scripts/check-chart.sh            run all checks
 #   scripts/check-chart.sh --update   also rewrite the golden render
 #   scripts/check-chart.sh --self-test  plant bad values and check they are caught
@@ -13,7 +13,10 @@ GOLDEN=gateway/internal/chartcheck/testdata/rendered-default.yaml
 K8S=${KUBERNETES_VERSION:-1.31.0}
 CHART=deploy/helm/reviewloop
 
-helm_() { if command -v helm >/dev/null; then helm "$@"; else docker run --rm -v "$ROOT:/w" -w /w alpine/helm:3.16.2 "$@"; fi; }
+# helm is run from a pinned Docker image, never from PATH: the golden render is compared
+# byte for byte, and different helm versions render differently (a runner's newer helm
+# made the comparison fail in CI). HELM_FROM_PATH=1 uses the installed helm instead.
+helm_() { if [ "${HELM_FROM_PATH:-}" = 1 ] && command -v helm >/dev/null; then helm "$@"; else docker run --rm -v "$ROOT:/w" -w /w alpine/helm:3.16.2 "$@"; fi; }
 conform() { if command -v kubeconform >/dev/null; then kubeconform "$@"; else docker run --rm -v "$ROOT:/w" -w /w ghcr.io/yannh/kubeconform:latest "$@"; fi; }
 render() { helm_ template rl $CHART --namespace reviewloop "$@" | tr -d '\r'; }
 
@@ -44,6 +47,7 @@ render > "$OUT/default.yaml" || fail=1
 if [ "${1:-}" = "--update" ]; then cp "$OUT/default.yaml" "$GOLDEN"; fi
 if ! diff <(tr -d '\r' < "$GOLDEN") "$OUT/default.yaml" >/dev/null; then
   echo "the golden render is stale: run scripts/check-chart.sh --update and commit it"; fail=1
+  diff <(tr -d '\r' < "$GOLDEN") "$OUT/default.yaml" | head -20
 fi
 
 step "helm template, production-like values"
