@@ -194,7 +194,7 @@ services:
   # on 127.0.0.1. Nothing here sends data off this machine.
 
   prometheus:
-    image: prom/prometheus:v3.5.5
+    image: prom/prometheus:v3.17.0
     profiles: ["observability"]
     restart: unless-stopped
     command:
