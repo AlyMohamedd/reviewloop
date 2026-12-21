@@ -33,9 +33,13 @@ The gateway never calls GitHub or Claude. It must acknowledge the webhook quickl
 
 Returns 200 when the process is up. GET /readyz returns 200 only if Redis answers a PING, otherwise 503.
 
+### GET /metrics (metrics port only)
+
+Prometheus text format, served on a port of its own (`METRICS_ADDR`, default `:9100`, `off` turns it off), never on port 8080 and never behind the Ingress. Compose does not publish it. Series: `reviewloop_gateway_webhooks_total{outcome}` with outcome one of accepted, duplicate, ignored, bad_signature, too_large, busy, invalid, enqueue_failed; `reviewloop_gateway_request_duration_seconds{route}` (webhook, healthz, readyz); `reviewloop_gateway_enqueue_duration_seconds`; `reviewloop_gateway_body_bytes_in_flight`; Go runtime and process series. Labels come from those fixed sets only: no repository, pull request, delivery id, signature or secret is ever a label. A failure in the metrics code or the metrics port never changes an answer on port 8080.
+
 ## Job contract
 
-Stream entries have one field, "payload", holding JSON:
+Stream entries have the field "payload", holding JSON, and, only when tracing is on (ticket M4-04), a second field "traceparent" with the W3C trace context of the gateway's span (`00-<32 hex>-<16 hex>-<2 hex>`). The worker reads it when present and ignores it when absent or malformed. The payload:
 
 ~~~
 {
@@ -59,6 +63,10 @@ Stream entries have one field, "payload", holding JSON:
 4. Write one summary comment on the pull request, naming the reviewer and model and any files that were not reviewed, or only log it when REVIEW_DRY_RUN is "true" (the default). There is one such comment per pull request (ticket G-05, see below).
 5. XACK the message only after the comment is posted, updated or logged, or the job is skipped (below).
 6. On any failure, leave the message unacknowledged. A reclaim step (XAUTOCLAIM, idle over 60 seconds) redelivers it. After 3 delivery attempts the job is copied to the stream "reviews:dead" with the error text and then acknowledged.
+
+### Worker and queue metrics (ticket M4-03)
+
+The worker serves `/metrics` (Prometheus text format, nothing else) on `METRICS_ADDR` (default `:9101`, `off` turns it off; a port that cannot be opened is logged and the worker runs without it). It is not published by Compose and is not behind any Ingress. Series: `reviewloop_worker_jobs_total{result}` (done, skipped, retried, dead_lettered: one per attempt decided), `reviewloop_worker_job_duration_seconds`, `reviewloop_worker_reclaims_total`, `reviewloop_worker_external_calls_total{service,outcome}` and `reviewloop_worker_external_call_duration_seconds{service}` (service: github, gemini; outcome: ok, error), and the queue as read from Redis when scraped (cached 5 s): `reviewloop_queue_stream_length`, `reviewloop_queue_pending_entries`, `reviewloop_queue_unread_entries`, `reviewloop_queue_backlog_entries` (pending plus unread, the figure an autoscaler uses), `reviewloop_queue_oldest_pending_age_seconds` (from the entry ID), `reviewloop_dead_stream_length`, `reviewloop_queue_scrape_up` and `reviewloop_queue_scrape_errors_total`. A Redis error shows as `scrape_up 0` and an error count, never as an exception in a job or a scrape. No repository, pull request, delivery id, token, error text or diff is ever a label, and every update is guarded so a metrics bug cannot fail or delay a job. Claude calls are not timed yet.
 
 ### One comment per pull request (ticket G-05)
 
@@ -112,6 +120,7 @@ One function: review(diff_text, metadata) returning a review result. Three imple
 | GEMINI_API_KEY | worker | Optional. Needed for REVIEW_PROVIDER=gemini. The free tier may use prompts to improve Google products |
 | GEMINI_MODEL | worker | Optional. Overrides the default Gemini model |
 | REVIEW_DRY_RUN | worker | "true" by default. Set "false" to post comments |
+| OTEL_EXPORTER_OTLP_ENDPOINT | both | Optional (ticket M4-04). An OTLP/HTTP collector address, such as http://otel-collector:4318. Empty or unset: tracing is off and nothing is sent. Spans hold fixed names only (gateway.webhook, gateway.enqueue, worker.job, worker.external_call with peer.service github or gemini, and reviewloop.outcome), never a repository, pull request, delivery id, token or diff; the trace id is added to log lines. Spans wait in a bounded queue (512) and are exported with a 2 s timeout in the background, then dropped: a collector that is down never fails or delays a request or job |
 
 ## Non-functional requirements
 

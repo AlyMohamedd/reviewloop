@@ -130,6 +130,24 @@ func TestBadCharts(t *testing.T) {
 				}
 			}
 		}, "only the gateway's /webhooks/github"},
+		{"gateway container lost its metrics port", func(d []Doc) {
+			container(find(d, "Deployment", "gateway"))["ports"] = container(find(d, "Deployment", "gateway"))["ports"].([]any)[:1]
+		}, "gateway: no container port named metrics"},
+		{"metrics port number wrong", func(d []Doc) {
+			container(find(d, "Deployment", "worker"))["ports"].([]any)[0].(map[string]any)["containerPort"] = 9999
+		}, "worker: metrics containerPort is 9999"},
+		{"worker service lost its metrics port", func(d []Doc) {
+			find(d, "Service", "worker")["spec"].(map[string]any)["ports"] = []any{}
+		}, "service worker: no port named metrics"},
+		{"service monitor with no selector", func(d []Doc) {
+			monitor(d, "gateway")["spec"].(map[string]any)["selector"] = map[string]any{"matchLabels": map[string]any{}}
+		}, "selector is empty"},
+		{"service monitor selecting nothing", func(d []Doc) {
+			monitor(d, "gateway")["spec"].(map[string]any)["selector"].(map[string]any)["matchLabels"] = map[string]any{"app.kubernetes.io/name": "nothing"}
+		}, "selector matches 0 services"},
+		{"service monitor naming a wrong port", func(d []Doc) {
+			monitor(d, "worker")["spec"].(map[string]any)["endpoints"].([]any)[0].(map[string]any)["port"] = "http"
+		}, `port "http" is not a port of service worker`},
 		{"key mounted outside the worker", func(d []Doc) {
 			c := container(find(d, "Deployment", "api"))
 			c["volumeMounts"] = append(list(c["volumeMounts"]), map[string]any{"mountPath": "/run/secrets/github-app.pem"})
@@ -143,6 +161,9 @@ func TestBadCharts(t *testing.T) {
 			if err := yaml.Unmarshal(data, &docs); err != nil {
 				t.Fatal(err)
 			}
+			if strings.Contains(tc.name, "service monitor") {
+				docs = append(docs, serviceMonitor("gateway"), serviceMonitor("worker"))
+			}
 			if tc.name == "chart creates a secret" {
 				docs = append([]Doc{{}}, docs...)
 			}
@@ -152,5 +173,25 @@ func TestBadCharts(t *testing.T) {
 				t.Fatalf("expected %q in:\n%s", tc.want, problems)
 			}
 		})
+	}
+}
+
+// serviceMonitor is what the chart renders for one service with
+// metrics.serviceMonitor.enabled (templates/servicemonitor.yaml).
+func serviceMonitor(service string) Doc {
+	return Doc{"apiVersion": "monitoring.coreos.com/v1", "kind": "ServiceMonitor",
+		"metadata": map[string]any{"name": service},
+		"spec": map[string]any{
+			"selector":  map[string]any{"matchLabels": map[string]any{"app.kubernetes.io/name": service}},
+			"endpoints": []any{map[string]any{"port": "metrics", "path": "/metrics"}},
+		}}
+}
+
+func monitor(docs []Doc, service string) Doc { return find(docs, "ServiceMonitor", service) }
+
+func TestServiceMonitorsOfTheChartPass(t *testing.T) {
+	docs := append(load(t), serviceMonitor("gateway"), serviceMonitor("worker"))
+	if p := Check(docs, true); len(p) != 0 {
+		t.Fatalf("problems: %v", p)
 	}
 }

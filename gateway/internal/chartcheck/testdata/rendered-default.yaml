@@ -60,6 +60,13 @@ spec:
               kubernetes.io/metadata.name: ingress-nginx
       ports:
         - {protocol: TCP, port: 8080}
+    # Prometheus, from the one namespace named in metrics.scrapeNamespace.
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: "monitoring"
+      ports:
+        - {protocol: TCP, port: 9100}
   egress:
     - to:
         - podSelector:
@@ -122,7 +129,8 @@ spec:
 ---
 # Source: reviewloop/templates/networkpolicy.yaml
 # The worker: Redis, Postgres, and HTTPS to the public internet (GitHub and the
-# review provider). Not to private, link-local or cloud-metadata addresses.
+# review provider). Not to private, link-local or cloud-metadata addresses. It
+# takes no connection, except Prometheus on the metrics port.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -135,7 +143,14 @@ spec:
   podSelector:
     matchLabels:
       app.kubernetes.io/name: worker
-  policyTypes: [Egress]
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: "monitoring"
+      ports:
+        - {protocol: TCP, port: 9101}
   egress:
     - to:
         - podSelector:
@@ -269,6 +284,10 @@ spec:
     - name: http
       port: 8080
       targetPort: http
+    # Prometheus metrics: ClusterIP only, and not in the Ingress.
+    - name: metrics
+      port: 9100
+      targetPort: metrics
 ---
 # Source: reviewloop/templates/postgres.yaml
 apiVersion: v1
@@ -305,6 +324,26 @@ spec:
     - name: redis
       port: 6379
       targetPort: redis
+---
+# Source: reviewloop/templates/worker.yaml
+# The worker takes no requests. This Service exists so that Prometheus can find
+# its metrics port; ClusterIP only.
+apiVersion: v1
+kind: Service
+metadata:
+  name: worker
+  labels:
+    app.kubernetes.io/name: worker
+    app.kubernetes.io/part-of: reviewloop
+    app.kubernetes.io/managed-by: Helm
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: worker
+  ports:
+    - name: metrics
+      port: 9101
+      targetPort: metrics
 ---
 # Source: reviewloop/templates/api.yaml
 apiVersion: apps/v1
@@ -510,6 +549,8 @@ spec:
           ports:
             - name: http
               containerPort: 8080
+            - name: metrics
+              containerPort: 9100
           env:
             - name: WEBHOOK_SECRET
               valueFrom:
@@ -525,6 +566,8 @@ spec:
                   name: reviewloop-secrets
                   key: REDIS_PASSWORD
                   optional: false
+            - name: OTEL_EXPORTER_OTLP_ENDPOINT
+              value: ""
           readinessProbe:
             httpGet: {path: /readyz, port: http}
             periodSeconds: 5
@@ -582,6 +625,9 @@ spec:
         - name: worker
           image: ghcr.io/your-account/reviewloop-worker:0.1.0
           imagePullPolicy: IfNotPresent
+          ports:
+            - name: metrics
+              containerPort: 9101
           env:
             - name: REDIS_URL
               value: redis://redis:6379/0
@@ -617,6 +663,8 @@ spec:
               value: ""
             - name: REVIEW_DRY_RUN
               value: "true"
+            - name: OTEL_EXPORTER_OTLP_ENDPOINT
+              value: ""
             - name: POSTGRES_PASSWORD
               valueFrom:
                 secretKeyRef:
@@ -784,7 +832,7 @@ spec:
         fsGroup: 1000
       containers:
         - name: redis
-          image: redis:7-alpine
+          image: redis:8-alpine
           imagePullPolicy: IfNotPresent
           env:
             - name: REDISCLI_AUTH

@@ -34,6 +34,7 @@ from dataclasses import asdict, replace
 
 import requests
 
+import metrics
 import reviewer as base
 from diff_fetcher import file_name, split_files
 from reviewer import (
@@ -306,6 +307,7 @@ class GeminiReviewer:
             "thought_tokens": _count(usage.get("thoughtsTokenCount"))})
         return data
 
+    @metrics.external("gemini")
     def _request(self, body, seconds, abandoned):
         try:
             with requests.post(

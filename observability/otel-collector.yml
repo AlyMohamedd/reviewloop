@@ -1,0 +1,26 @@
+# OpenTelemetry Collector for the local stack (tickets M4-04 and M4-05): takes
+# OTLP from the gateway and worker and hands it to Tempo. Nothing leaves this
+# machine.
+receivers:
+  otlp:
+    protocols:
+      grpc:
+        endpoint: 0.0.0.0:4317
+      http:
+        endpoint: 0.0.0.0:4318
+
+processors:
+  batch: {}
+
+exporters:
+  otlp:
+    endpoint: tempo:4317
+    tls:
+      insecure: true
+
+service:
+  pipelines:
+    traces:
+      receivers: [otlp]
+      processors: [batch]
+      exporters: [otlp]

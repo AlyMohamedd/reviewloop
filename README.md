@@ -133,6 +133,8 @@ A job appears once an attempt's outcome is decided, so queued and running jobs a
 
 The page reads the [API](worker/README.md#api), which can also be called directly on 127.0.0.1:8081 with `Authorization: Bearer <token>`.
 
+**Redis version and licence.** Compose, the Helm chart, CI and the tests all run `redis:8-alpine`; a test (`gateway/internal/composecheck`) fails if one of them uses another tag. Redis 8 is offered under a choice of licences, including the AGPLv3; ReviewLoop only runs the unmodified official image and does not distribute it. If that does not suit you, use a managed Redis (see docs/09-deploy.md) or a compatible server and change the one tag everywhere the test names.
+
 ### Redis password
 
 Redis refuses commands without `REDIS_PASSWORD`, and Compose gives the same value to Redis, the gateway and the worker. The example value is public: it is enough while the ports are reachable only from your own machine, but replace it, for example with the output of `openssl rand -hex 32`, if others use this machine.
@@ -338,7 +340,7 @@ go test -count=1 ./...
 cd ..
 ~~~
 
-[testcontainers-go](https://golang.testcontainers.org/) starts throwaway `redis:7-alpine` containers and removes them. The Compose stack does not need to be running.
+[testcontainers-go](https://golang.testcontainers.org/) starts throwaway `redis:8-alpine` containers and removes them. The Compose stack does not need to be running.
 
 ### Worker (Python)
 
@@ -354,10 +356,10 @@ The same commands work in PowerShell. `python` must be Python 3.12; on Windows, 
 
 The tests that start a real worker process wait for its `worker started` log line for up to 120 seconds before they time the job itself, because importing the Anthropic SDK took 12 to 13 seconds on a slow Windows machine. A process that exits or never becomes ready fails the test at once or after that wait, and the failure message shows its output.
 
-By default the tests start a `redis:7-alpine` container with the docker CLI and remove it afterwards. The password tests always start a second, password-protected one, and are skipped if there is no docker CLI. To use another server for the other tests, set `TEST_REDIS_URL`. It **must be disposable**, since the tests delete `reviews:jobs` and `reviews:dead`; do not point it at the Compose Redis.
+By default the tests start a `redis:8-alpine` container with the docker CLI and remove it afterwards. The password tests always start a second, password-protected one, and are skipped if there is no docker CLI. To use another server for the other tests, set `TEST_REDIS_URL`. It **must be disposable**, since the tests delete `reviews:jobs` and `reviews:dead`; do not point it at the Compose Redis.
 
 ~~~bash
-docker run -d --rm --name reviewloop-test -p 127.0.0.1:6380:6379 redis:7-alpine
+docker run -d --rm --name reviewloop-test -p 127.0.0.1:6380:6379 redis:8-alpine
 cd worker
 TEST_REDIS_URL=redis://127.0.0.1:6380/0 .venv/Scripts/python -m pytest   # PowerShell: see the table above
 cd ..
@@ -599,6 +601,28 @@ Nothing in this section has touched a real cloud account.
 - `.github/workflows/release.yml` builds, scans and pushes the images to `ghcr.io/<owner>` only when a `v*` tag is pushed, and needs no repository secret.
 - What you must do by hand to deploy for real, step by step with costs: [docs/09-deploy.md](docs/09-deploy.md).
 
+## Observability (optional, M4)
+
+A plain `docker compose up` starts none of this. To add Prometheus, Grafana, an OpenTelemetry Collector and Tempo, set `GRAFANA_ADMIN_PASSWORD` in `.env` (your own value; empty or `change-me...` is refused) and run:
+
+```
+docker compose --profile observability up -d --build
+```
+
+Grafana is at http://127.0.0.1:3001 (user `admin`) with the "ReviewLoop" dashboard already loaded; Prometheus is at http://127.0.0.1:9090 with the alert rules of `observability/prometheus/alerts.yml`. The gateway (`:9100`) and worker (`:9101`) metrics ports are reachable inside the Compose network only. Every published port is on 127.0.0.1, nothing leaves your machine, and no label holds a repository, pull request, delivery id or token. `bash scripts/check-observability.sh` checks the configs, runs the rules' unit tests with `promtool` and needs only docker and python. Series and rules: [docs/02-spec.md](docs/02-spec.md); plan: [docs/10-plan-m4.md](docs/10-plan-m4.md).
+
+### Traces
+
+Tracing is off unless `OTEL_EXPORTER_OTLP_ENDPOINT` is set (empty in `.env.example`: nothing is sent anywhere). With the profile running, set it to `http://otel-collector:4318` in `.env` and `docker compose --profile observability up -d`; a webhook then produces one trace across the gateway (`gateway.webhook`, `gateway.enqueue`) and the worker (`worker.job`, and `worker.external_call` for GitHub or Gemini calls), found in Grafana under Explore, data source Tempo. The W3C `traceparent` travels as a second field of the stream entry; an entry without one (older gateway, tracing off) is processed like any other. Spans hold only fixed names and `peer.service` (`github` or `gemini`), `reviewloop.outcome`: never a repository, pull request, delivery id, token or diff. The trace id is added to the job's log lines (`trace_id`) next to the delivery id. A collector that is down never fails or delays a webhook or a job: spans wait in a bounded queue and are dropped. Not wired into the Helm chart's network rules: in a cluster, `tracing.otlpEndpoint` sets the variable but you must also allow the egress yourself ([docs/09-deploy.md](docs/09-deploy.md)).
+
+### Several workers and autoscaling
+
+Any number of workers can share the queue: `docker compose up -d --scale worker=3` works (every job runs once, one comment per pull request, nothing stays pending: tested in `worker/tests/test_multi_worker.py` and with the load test). In a cluster, `autoscaling.enabled=true` in the Helm chart adds a KEDA `ScaledObject` that scales the worker between `minReplicas` (at least 1) and `maxReplicas` on the unread entries of the stream; it needs KEDA installed in the cluster and is off by default.
+
+### Load test
+
+`bash scripts/loadtest/run.sh smoke` (or `ramp`, `spike`, `soak`, `all`) sends signed made-up webhooks to the gateway on `127.0.0.1` only and checks that every one became exactly one review. See [scripts/loadtest/README.md](scripts/loadtest/README.md). It does not run in CI.
+
 ## Roadmap
 
 | Milestone | Goal | State |
@@ -606,8 +630,8 @@ Nothing in this section has touched a real cloud account.
 | M1 | Gateway, queue and one worker, end to end, locally in Docker Compose | Complete |
 | M2 | PostgreSQL, read-only API and a React/TypeScript dashboard | Complete |
 | M2 | GitHub App and GitHub login | Built (M2-GA-1, M2-GA-2); [registering the app is the owner's step](docs/07-github-app-todo.md) |
-| M3 | Terraform, Kubernetes and a CI/CD pipeline | Built and checked offline and on a local kind cluster; [deploying for real is the owner's step](docs/09-deploy.md). Autoscaling on queue depth moves to M4 |
-| M4 | Observability (OpenTelemetry, Prometheus, Grafana), load testing and the write-up | Planned |
+| M3 | Terraform, Kubernetes and a CI/CD pipeline | Built and checked offline and on a local kind cluster; [deploying for real is the owner's step](docs/09-deploy.md). Autoscaling on queue depth came in M4 |
+| M4 | Observability (OpenTelemetry, Prometheus, Grafana), autoscaling on queue depth, load testing and the write-up | Built and checked on one laptop (metrics, traces, local Grafana stack, KEDA chart option, load test); not verified on a cluster or on GitHub. Write-up with the measurements: [docs/11-writeup.md](docs/11-writeup.md); plan: [docs/10-plan-m4.md](docs/10-plan-m4.md) |
 
 ## Author
 

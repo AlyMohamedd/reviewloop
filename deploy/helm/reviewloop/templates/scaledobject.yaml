@@ -1,0 +1,43 @@
+{{- if .Values.autoscaling.enabled }}
+{{- /* Needs KEDA (https://keda.sh) installed in the cluster: this chart does not install it. */}}
+{{- $min := int .Values.autoscaling.minReplicas }}
+{{- $max := int .Values.autoscaling.maxReplicas }}
+{{- if lt $min 1 }}{{ fail "autoscaling.minReplicas must be at least 1: the worker never scales to zero" }}{{ end }}
+{{- if lt $max $min }}{{ fail "autoscaling.maxReplicas must not be below autoscaling.minReplicas" }}{{ end }}
+# KEDA reads the queue from Redis with the password of the existing Secret, by
+# reference. The Secret is only read by KEDA's operator; it is not copied.
+apiVersion: keda.sh/v1alpha1
+kind: TriggerAuthentication
+metadata:
+  name: worker-redis
+  labels: {{- include "rl.labels" (dict "root" . "name" "worker") | nindent 4 }}
+spec:
+  secretTargetRef:
+    - parameter: password
+      name: {{ .Values.secrets.existingSecret }}
+      key: REDIS_PASSWORD
+---
+apiVersion: keda.sh/v1alpha1
+kind: ScaledObject
+metadata:
+  name: worker
+  labels: {{- include "rl.labels" (dict "root" . "name" "worker") | nindent 4 }}
+spec:
+  scaleTargetRef:
+    name: worker
+  minReplicaCount: {{ $min }}
+  maxReplicaCount: {{ $max }}
+  pollingInterval: {{ .Values.autoscaling.pollingInterval }}
+  cooldownPeriod: {{ .Values.autoscaling.cooldownPeriod }}
+  triggers:
+    # Entries of the stream that no worker has read yet, per replica. Entries being
+    # worked on are not counted (a worker holds one at a time).
+    - type: redis-streams
+      metadata:
+        address: redis:6379
+        stream: reviews:jobs
+        consumerGroup: reviewers
+        lagCount: {{ .Values.autoscaling.entriesPerReplica | quote }}
+      authenticationRef:
+        name: worker-redis
+{{- end }}

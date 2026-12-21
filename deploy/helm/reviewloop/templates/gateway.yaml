@@ -25,11 +25,15 @@ spec:
           ports:
             - name: http
               containerPort: 8080
+            - name: metrics
+              containerPort: 9100
           env:
             {{- include "rl.secretEnv" (dict "root" . "name" "WEBHOOK_SECRET") | nindent 12 }}
             - name: REDIS_URL
               value: redis://redis:6379/0
             {{- include "rl.secretEnv" (dict "root" . "name" "REDIS_PASSWORD") | nindent 12 }}
+            - name: OTEL_EXPORTER_OTLP_ENDPOINT
+              value: {{ .Values.tracing.otlpEndpoint | quote }}
           readinessProbe:
             httpGet: {path: /readyz, port: http}
             periodSeconds: 5
@@ -57,3 +61,7 @@ spec:
     - name: http
       port: 8080
       targetPort: http
+    # Prometheus metrics: ClusterIP only, and not in the Ingress.
+    - name: metrics
+      port: 9100
+      targetPort: metrics

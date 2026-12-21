@@ -8,7 +8,7 @@ images:
   registry: ghcr.io/your-account
   tag: ""
   pullPolicy: IfNotPresent
-  redis: redis:7-alpine
+  redis: redis:8-alpine
   postgres: postgres:17-alpine
 imagePullSecrets: []
 
@@ -88,3 +88,41 @@ networkPolicy:
   # Labels of the namespace where the ingress controller runs.
   ingressControllerNamespaceLabels:
     kubernetes.io/metadata.name: ingress-nginx
+
+# Metrics (ticket M4-06). The gateway serves them on port 9100 and the worker on
+# 9101, never through the Ingress. The Services below are ClusterIP only.
+metrics:
+  # Only pods of this namespace may reach the metrics ports (matched by the
+  # label kubernetes.io/metadata.name, which the cluster sets itself). Empty:
+  # nobody may, and the metrics stay inside the pod. kube-prometheus-stack
+  # installs into "monitoring" by default.
+  scrapeNamespace: monitoring
+  # Needs the Prometheus Operator's CRD, so it is off by default.
+  serviceMonitor:
+    enabled: false
+    interval: 30s
+    # Extra labels, for an operator that selects ServiceMonitors by label
+    # (kube-prometheus-stack wants "release: <its release name>").
+    labels: {}
+
+# Tracing (M4-04). Empty: off, nothing is sent. An OTLP/HTTP address of a collector in
+# the cluster turns it on in the gateway and the worker. The chart does NOT open
+# network egress to it: the NetworkPolicy of the gateway and worker has no rule for a
+# collector, so add one for your collector's namespace and port, or tracing stays dark.
+tracing:
+  otlpEndpoint: ""
+
+# Autoscaling the worker on queue depth with KEDA (M4-07). Off by default; needs KEDA
+# installed in the cluster (this chart does not install it). Never scales to zero. With
+# it on, KEDA owns the replica count and worker.replicas is not rendered.
+autoscaling:
+  enabled: false
+  minReplicas: 1
+  maxReplicas: 5
+  # Unread entries one worker is expected to keep up with before another is added.
+  entriesPerReplica: 5
+  pollingInterval: 15
+  cooldownPeriod: 120
+  # The namespace KEDA's operator runs in: the only one besides the gateway and
+  # worker allowed to reach Redis (port 6379), and only while autoscaling is on.
+  kedaNamespace: keda

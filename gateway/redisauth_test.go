@@ -61,7 +61,7 @@ func TestRedisClientFromEnvironment(t *testing.T) {
 
 func TestPasswordProtectedRedis(t *testing.T) {
 	ctx := context.Background()
-	container, err := tcredis.Run(ctx, "redis:7-alpine",
+	container, err := tcredis.Run(ctx, "redis:8-alpine",
 		testcontainers.WithCmdArgs("--requirepass", testRedisPassword))
 	testcontainers.CleanupContainer(t, container)
 	if err != nil {

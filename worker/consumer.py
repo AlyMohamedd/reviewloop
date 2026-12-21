@@ -17,6 +17,7 @@ import redis
 from redis.backoff import NoBackoff
 from redis.retry import Retry
 
+import tracing
 from jobs import delivery_id_of, parse_job
 from logs import error_text, job_context
 from records import Result, job_record, now
@@ -90,11 +91,12 @@ class Consumer:
     return a records.Result. recorder, if given, gets a records.JobRecord."""
 
     def __init__(self, client, handler, name, *, claim_idle_ms=CLAIM_IDLE_MS,
-                 block_ms=BLOCK_MS, max_attempts=MAX_ATTEMPTS, recorder=None):
+                 block_ms=BLOCK_MS, max_attempts=MAX_ATTEMPTS, recorder=None, metrics=None):
         self.client = client
         self.handler = handler
         self.name = name
         self.recorder = recorder
+        self.metrics = metrics
         self.claim_idle_ms = claim_idle_ms
         self.block_ms = block_ms
         self.max_attempts = max_attempts
@@ -169,20 +171,25 @@ class Consumer:
             JOB_STREAM, GROUP, min=entry_id, max=entry_id, count=1)
         if not pending:
             return False
+        if self.metrics:
+            self.metrics.reclaimed()
         self._process(entry_id, fields, deliveries=pending[0]["times_delivered"])
         return True
 
     def _process(self, entry_id, fields, deliveries):
         """Make one attempt at an entry that was just delivered to this worker."""
         payload = fields.get(b"payload")
-        with job_context(delivery_id=delivery_id_of(payload), entry_id=entry_id.decode(),
-                         attempt=deliveries):
-            try:
-                self._attempt(entry_id, payload, deliveries)
-            except redis.RedisError as exc:
-                # Logged here as well, so that the line names the job.
-                log.error("redis error during job", extra={"error": error_text(exc)})
-                raise
+        # An entry without a traceparent (older gateway, tracing off) is a job like any other.
+        with tracing.job_span(fields.get(tracing.HEADER)) as trace_id:
+            context = {"trace_id": trace_id} if trace_id else {}
+            with job_context(delivery_id=delivery_id_of(payload), entry_id=entry_id.decode(),
+                             attempt=deliveries, **context):
+                try:
+                    self._attempt(entry_id, payload, deliveries)
+                except redis.RedisError as exc:
+                    # Logged here as well, so that the line names the job.
+                    log.error("redis error during job", extra={"error": error_text(exc)})
+                    raise
 
     def _attempt(self, entry_id, payload, deliveries):
         if deliveries > self.max_attempts:
@@ -237,6 +244,8 @@ class Consumer:
             log.warning("job completed but was no longer pending")
 
     def _record(self, entry_id, payload, status, attempts, **outcome):
+        if self.metrics:
+            self.metrics.job_attempt(status, outcome.get("duration_ms"))
         if self.recorder is None:
             return
         try:

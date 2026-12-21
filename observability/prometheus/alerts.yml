@@ -1,0 +1,41 @@
+# Alert rules (ticket M4-05). Nothing sends them anywhere: they show in the
+# Prometheus and Grafana alert pages. Delivery (Alertmanager) is the owner's.
+groups:
+  - name: reviewloop
+    rules:
+      - alert: ReviewQueueEntryTooOld
+        expr: max(reviewloop_queue_oldest_pending_age_seconds) > 300
+        for: 1m
+        labels: {severity: warning}
+        annotations:
+          summary: A job has been pending for more than 5 minutes
+          description: The oldest pending entry is older than 300 seconds. Workers may be down, stuck or too few.
+      - alert: ReviewJobDeadLettered
+        expr: sum(increase(reviewloop_worker_jobs_total{result="dead_lettered"}[10m])) > 0
+        labels: {severity: critical}
+        annotations:
+          summary: A job used up its attempts and was dead-lettered
+          description: Look at the reviews:dead stream and the worker logs; the pull request got no review.
+      - alert: GatewayRefusingWebhooks
+        expr: >
+          sum(rate(reviewloop_gateway_webhooks_total{outcome=~"enqueue_failed|busy"}[5m]))
+          / sum(rate(reviewloop_gateway_webhooks_total[5m])) > 0.05
+        for: 2m
+        labels: {severity: critical}
+        annotations:
+          summary: More than 5% of webhooks got a 503
+          description: Either Redis could not take the job or the gateway's memory cap was full.
+      - alert: ReviewLoopTargetDown
+        expr: up{job=~"gateway|worker"} == 0
+        for: 2m
+        labels: {severity: critical}
+        annotations:
+          summary: A gateway or worker cannot be scraped
+          description: Its metrics port did not answer for 2 minutes.
+      - alert: QueueDepthUnreadable
+        expr: reviewloop_queue_scrape_up == 0
+        for: 2m
+        labels: {severity: warning}
+        annotations:
+          summary: A worker cannot read the queue from Redis
+          description: Queue depth and age are missing while this lasts.

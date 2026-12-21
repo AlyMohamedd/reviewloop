@@ -40,7 +40,7 @@ jobs:
         working-directory: worker
     services:
       redis:
-        image: redis:7-alpine
+        image: redis:8-alpine
         ports:
           - 6379:6379
         options: >-
@@ -113,6 +113,24 @@ jobs:
       - run: bash scripts/check-chart.sh
       - run: bash scripts/check-chart.sh --self-test
 
+  observability:
+    name: observability configs and load test tooling
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      # promtool (config, rules, the rules' unit tests), the Collector and Tempo
+      # config checks, the Grafana dashboard. The tools run from the images
+      # pinned in docker-compose.yml; the runner needs only Docker and Python.
+      - run: bash scripts/check-observability.sh --self-test
+      # The load test itself runs only on a laptop. Here: it refuses every
+      # target but 127.0.0.1, its verdict logic works, and `k6 inspect` accepts
+      # the script (k6 runs from the image pinned in scripts/loadtest/Dockerfile).
+      - run: bash scripts/loadtest/test-guard.sh
+      - run: python3 scripts/loadtest/test_check_run.py
+
   terraform:
     name: Terraform (fmt, validate, mock plan)
     runs-on: ubuntu-latest
@@ -144,10 +162,13 @@ jobs:
   scan:
     name: image and dependency scan (Trivy)
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
       # Builds the three images, fails on a HIGH or CRITICAL finding with a fix.
       - run: bash scripts/scan-images.sh
+      # The vendors' images of the observability profile and of the load test
+      # (M4-09): a CRITICAL finding with a fix fails; HIGH ones are counted and shown.
+      - run: bash scripts/scan-third-party.sh

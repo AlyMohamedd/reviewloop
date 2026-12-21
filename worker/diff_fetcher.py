@@ -17,6 +17,7 @@ from dataclasses import dataclass
 import requests
 from urllib3.exceptions import HTTPError
 
+import metrics
 from jobs import is_valid_repo
 
 API_URL = "https://api.github.com"
@@ -246,6 +247,7 @@ def rate_limit_headers(response):
     return None
 
 
+@metrics.external("github")
 def fetch_diff(repo, pr_number, token, *, base_url=API_URL, cap=MAX_DIFF_BYTES,
                max_read=MAX_READ_BYTES, connect_timeout=CONNECT_TIMEOUT,
                read_timeout=READ_TIMEOUT, deadline=DEADLINE):

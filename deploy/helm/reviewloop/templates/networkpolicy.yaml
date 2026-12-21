@@ -47,6 +47,15 @@ spec:
             matchLabels: {{- toYaml .Values.networkPolicy.ingressControllerNamespaceLabels | nindent 14 }}
       ports:
         - {protocol: TCP, port: 8080}
+    {{- if .Values.metrics.scrapeNamespace }}
+    # Prometheus, from the one namespace named in metrics.scrapeNamespace.
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ .Values.metrics.scrapeNamespace | quote }}
+      ports:
+        - {protocol: TCP, port: 9100}
+    {{- end }}
   egress:
     - to:
         - podSelector:
@@ -74,6 +83,12 @@ spec:
         - podSelector:
             matchLabels:
               app.kubernetes.io/name: worker
+        {{- if .Values.autoscaling.enabled }}
+        # KEDA's operator reads the queue depth (autoscaling.enabled).
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ .Values.autoscaling.kedaNamespace | quote }}
+        {{- end }}
       ports:
         - {protocol: TCP, port: 6379}
 ---
@@ -100,7 +115,8 @@ spec:
         - {protocol: TCP, port: 5432}
 ---
 # The worker: Redis, Postgres, and HTTPS to the public internet (GitHub and the
-# review provider). Not to private, link-local or cloud-metadata addresses.
+# review provider). Not to private, link-local or cloud-metadata addresses. It
+# takes no connection, except Prometheus on the metrics port.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -110,7 +126,16 @@ spec:
   podSelector:
     matchLabels:
       app.kubernetes.io/name: worker
-  policyTypes: [Egress]
+  policyTypes: [Ingress, Egress]
+  {{- if .Values.metrics.scrapeNamespace }}
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ .Values.metrics.scrapeNamespace | quote }}
+      ports:
+        - {protocol: TCP, port: 9101}
+  {{- end }}
   egress:
     - to:
         - podSelector:

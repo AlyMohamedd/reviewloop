@@ -40,6 +40,9 @@ def clean_environment(monkeypatch):
     # No app unless a test sets one up.
     github_auth.set_app(None)
     monkeypatch.setenv("NO_PROXY", "127.0.0.1,localhost")
+    # Worker processes started by tests take a free loopback port for /metrics,
+    # so two of them never fight over the default one.
+    monkeypatch.setenv("METRICS_ADDR", "127.0.0.1:0")
 
 
 @pytest.fixture
@@ -133,7 +136,7 @@ def redis_url():
         return
 
     name = f"reviewloop-test-redis-{uuid.uuid4().hex[:8]}"
-    _docker("run", "-d", "--rm", "--name", name, "-p", "127.0.0.1::6379", "redis:7-alpine")
+    _docker("run", "-d", "--rm", "--name", name, "-p", "127.0.0.1::6379", "redis:8-alpine")
     try:
         port = _docker("port", name, "6379/tcp").splitlines()[0].rsplit(":", 1)[1]
         url = f"redis://127.0.0.1:{port}/0"

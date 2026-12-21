@@ -22,7 +22,7 @@ func readyz(t *testing.T, handler http.Handler) int {
 
 func TestReadyzWithRealRedis(t *testing.T) {
 	ctx := context.Background()
-	container, err := tcredis.Run(ctx, "redis:7-alpine")
+	container, err := tcredis.Run(ctx, "redis:8-alpine")
 	testcontainers.CleanupContainer(t, container)
 	if err != nil {
 		t.Fatalf("start redis: %v", err)

@@ -7,7 +7,9 @@ metadata:
   name: worker
   labels: {{- include "rl.labels" (dict "root" . "name" "worker") | nindent 4 }}
 spec:
+  {{- if not .Values.autoscaling.enabled }}
   replicas: {{ .Values.worker.replicas }}
+  {{- end }}
   selector:
     matchLabels:
       app.kubernetes.io/name: worker
@@ -27,6 +29,9 @@ spec:
         - name: worker
           image: {{ include "rl.image" (dict "Values" .Values "Chart" .Chart "name" "worker") }}
           imagePullPolicy: {{ .Values.images.pullPolicy }}
+          ports:
+            - name: metrics
+              containerPort: 9101
           env:
             - name: REDIS_URL
               value: redis://redis:6379/0
@@ -42,6 +47,8 @@ spec:
               value: {{ .Values.geminiModel | quote }}
             - name: REVIEW_DRY_RUN
               value: {{ .Values.reviewDryRun | quote }}
+            - name: OTEL_EXPORTER_OTLP_ENDPOINT
+              value: {{ .Values.tracing.otlpEndpoint | quote }}
             {{- include "rl.secretEnv" (dict "root" . "name" "POSTGRES_PASSWORD") | nindent 12 }}
             - name: POSTGRES_HOST
               value: postgres
@@ -92,3 +99,19 @@ spec:
               - key: github-app.pem
                 path: github-app.pem
         {{- end }}
+---
+# The worker takes no requests. This Service exists so that Prometheus can find
+# its metrics port; ClusterIP only.
+apiVersion: v1
+kind: Service
+metadata:
+  name: worker
+  labels: {{- include "rl.labels" (dict "root" . "name" "worker") | nindent 4 }}
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: worker
+  ports:
+    - name: metrics
+      port: 9101
+      targetPort: metrics

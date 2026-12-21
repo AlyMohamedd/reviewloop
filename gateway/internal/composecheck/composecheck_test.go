@@ -241,6 +241,7 @@ func TestNewVariablesNameTheirService(t *testing.T) {
 		"GITHUB_APP_ID": "[worker]", "GITHUB_APP_PRIVATE_KEY_PATH": "[worker, mount]",
 		"GITHUB_APP_CLIENT_ID": "[api]", "GITHUB_APP_CLIENT_SECRET": "[api]",
 		"DASHBOARD_ALLOWED_LOGINS": "[api]", "SESSION_SECRET": "[api]",
+		"OTEL_EXPORTER_OTLP_ENDPOINT": "[gateway, worker]",
 	}
 	lines := strings.Split(strings.ReplaceAll(string(readFile(t, ".env.example")), "\r\n", "\n"), "\n")
 	for variable, tag := range want {

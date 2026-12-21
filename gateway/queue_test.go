@@ -108,7 +108,7 @@ func redisHandler(t *testing.T, url string) http.Handler {
 // startRedis runs a Redis container and returns it with a client for inspection.
 func startRedis(t *testing.T) (*tcredis.RedisContainer, string, *redis.Client) {
 	t.Helper()
-	container, err := tcredis.Run(context.Background(), "redis:7-alpine")
+	container, err := tcredis.Run(context.Background(), "redis:8-alpine")
 	testcontainers.CleanupContainer(t, container)
 	if err != nil {
 		t.Fatalf("start redis: %v", err)
