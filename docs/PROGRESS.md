@@ -532,3 +532,10 @@ Running log of what each Milestone 1 ticket did, decisions made, and anything le
 - M4-01 records the leftover from the dependency updates: the chart default (`deploy/helm/reviewloop/values.yaml`), the CI service container, the Go and Python test containers and the README examples still use `redis:7-alpine` while Compose is on `redis:8-alpine`.
 - Judgment calls, listed in the plan under "Decisions the tickets rest on": official Prometheus and OpenTelemetry client libraries; Tempo for traces and no log aggregation; optional KEDA for autoscaling; the load test is local only and not in CI; metrics on a separate port; no repository or delivery data in metric labels.
 - Open for the owner: the KEDA choice (versus a plain HPA with a metrics adapter) and the Tempo choice (versus Jaeger) are the two decisions most worth a second look before M4-05 and M4-07 start.
+
+## M4-01 Redis versions match
+
+- The Helm chart default, the CI service container, the Go (testcontainers) and Python test images and the README examples moved from `redis:7-alpine` to `redis:8-alpine`, the tag Compose already used. The golden render changed by that one line.
+- New test `gateway/internal/composecheck/redisversion_test.go` fails when any of those files uses another tag than `docker-compose.yml` (written first, seen failing on seven files). Historical notes in docs/ are not checked on purpose.
+- README says which licence terms Redis 8 comes under and that ReviewLoop only runs the unmodified official image.
+- Verified on a copy of the working tree: Go tests, pytest 1124 passed 1 skipped (against the Redis 8 image), dashboard 23 tests and build on node 22, Compose smoke twice, chart, Terraform and workflow checks, Trivy 0 findings; secret scan in the repository. Not run: the kind test (the chart's only change is the image tag; kind is exercised after M4-06).

@@ -8,7 +8,7 @@ images:
   registry: ghcr.io/your-account
   tag: ""
   pullPolicy: IfNotPresent
-  redis: redis:7-alpine
+  redis: redis:8-alpine
   postgres: postgres:17-alpine
 imagePullSecrets: []
 

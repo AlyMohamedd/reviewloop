@@ -29,7 +29,7 @@ def protected_url():
         pytest.skip("needs the docker CLI")
     name = f"reviewloop-test-redis-auth-{uuid.uuid4().hex[:8]}"
     _docker("run", "-d", "--rm", "--name", name, "-p", "127.0.0.1::6379",
-            "redis:7-alpine", "redis-server", "--requirepass", PASSWORD)
+            "redis:8-alpine", "redis-server", "--requirepass", PASSWORD)
     try:
         port = _docker("port", name, "6379/tcp").splitlines()[0].rsplit(":", 1)[1]
         url = f"redis://127.0.0.1:{port}/0"

@@ -134,4 +134,4 @@ python -m venv .venv
 .venv/Scripts/python -m pytest
 ~~~
 
-The tests need a real Redis. With `TEST_REDIS_URL` set they use that server, which must be disposable because they delete `reviews:jobs` and `reviews:dead`. Otherwise they start a `redis:7-alpine` container with the docker CLI and remove it afterwards. The database tests are skipped unless `TEST_DATABASE_URL` points at a disposable Postgres (see the root README). The SIGTERM process test is skipped on Windows.
+The tests need a real Redis. With `TEST_REDIS_URL` set they use that server, which must be disposable because they delete `reviews:jobs` and `reviews:dead`. Otherwise they start a `redis:8-alpine` container with the docker CLI and remove it afterwards. The database tests are skipped unless `TEST_DATABASE_URL` points at a disposable Postgres (see the root README). The SIGTERM process test is skipped on Windows.

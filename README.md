@@ -133,6 +133,8 @@ A job appears once an attempt's outcome is decided, so queued and running jobs a
 
 The page reads the [API](worker/README.md#api), which can also be called directly on 127.0.0.1:8081 with `Authorization: Bearer <token>`.
 
+**Redis version and licence.** Compose, the Helm chart, CI and the tests all run `redis:8-alpine`; a test (`gateway/internal/composecheck`) fails if one of them uses another tag. Redis 8 is offered under a choice of licences, including the AGPLv3; ReviewLoop only runs the unmodified official image and does not distribute it. If that does not suit you, use a managed Redis (see docs/09-deploy.md) or a compatible server and change the one tag everywhere the test names.
+
 ### Redis password
 
 Redis refuses commands without `REDIS_PASSWORD`, and Compose gives the same value to Redis, the gateway and the worker. The example value is public: it is enough while the ports are reachable only from your own machine, but replace it, for example with the output of `openssl rand -hex 32`, if others use this machine.
@@ -338,7 +340,7 @@ go test -count=1 ./...
 cd ..
 ~~~
 
-[testcontainers-go](https://golang.testcontainers.org/) starts throwaway `redis:7-alpine` containers and removes them. The Compose stack does not need to be running.
+[testcontainers-go](https://golang.testcontainers.org/) starts throwaway `redis:8-alpine` containers and removes them. The Compose stack does not need to be running.
 
 ### Worker (Python)
 
@@ -354,10 +356,10 @@ The same commands work in PowerShell. `python` must be Python 3.12; on Windows, 
 
 The tests that start a real worker process wait for its `worker started` log line for up to 120 seconds before they time the job itself, because importing the Anthropic SDK took 12 to 13 seconds on a slow Windows machine. A process that exits or never becomes ready fails the test at once or after that wait, and the failure message shows its output.
 
-By default the tests start a `redis:7-alpine` container with the docker CLI and remove it afterwards. The password tests always start a second, password-protected one, and are skipped if there is no docker CLI. To use another server for the other tests, set `TEST_REDIS_URL`. It **must be disposable**, since the tests delete `reviews:jobs` and `reviews:dead`; do not point it at the Compose Redis.
+By default the tests start a `redis:8-alpine` container with the docker CLI and remove it afterwards. The password tests always start a second, password-protected one, and are skipped if there is no docker CLI. To use another server for the other tests, set `TEST_REDIS_URL`. It **must be disposable**, since the tests delete `reviews:jobs` and `reviews:dead`; do not point it at the Compose Redis.
 
 ~~~bash
-docker run -d --rm --name reviewloop-test -p 127.0.0.1:6380:6379 redis:7-alpine
+docker run -d --rm --name reviewloop-test -p 127.0.0.1:6380:6379 redis:8-alpine
 cd worker
 TEST_REDIS_URL=redis://127.0.0.1:6380/0 .venv/Scripts/python -m pytest   # PowerShell: see the table above
 cd ..
