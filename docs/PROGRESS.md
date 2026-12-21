@@ -525,3 +525,10 @@ Running log of what each Milestone 1 ticket did, decisions made, and anything le
 - Dashboard tests and build now need node 22 (vite 8 and vitest 5 need node 20.19 or newer); the Dockerfile and CI already use node 22. They were run in a `node:22-alpine` container.
 - Not changed: the chart default and the CI service container still use `redis:7-alpine` (the PR only touched docker-compose); the golden render is unchanged.
 - Checks on the final tree: Go tests, pytest (1124 passed, 1 skipped), dashboard 23 tests and build (node 22), compose smoke twice, chart checks (51 resources valid), Terraform checks (plan: 3 to add), workflow rules, secret scan, Trivy (0 findings in all three images). Not verified: the real GitHub runner (setup-terraform v4 runs on node 24).
+
+## M4 planning (branch m4-plan, plan and tickets only, nothing built)
+
+- Wrote `docs/10-plan-m4.md` and tickets M4-01 to M4-10 in `docs/03-tickets.md`: Redis versions match (M4-01), gateway metrics (M4-02), worker and queue metrics (M4-03), OpenTelemetry tracing (M4-04), local Prometheus/Grafana/Tempo stack as a Compose profile (M4-05), chart integration (M4-06), autoscaling on queue depth with KEDA (M4-07), load test with k6 (M4-08), CI (M4-09), write-up and roadmap (M4-10). README roadmap row updated.
+- M4-01 records the leftover from the dependency updates: the chart default (`deploy/helm/reviewloop/values.yaml`), the CI service container, the Go and Python test containers and the README examples still use `redis:7-alpine` while Compose is on `redis:8-alpine`.
+- Judgment calls, listed in the plan under "Decisions the tickets rest on": official Prometheus and OpenTelemetry client libraries; Tempo for traces and no log aggregation; optional KEDA for autoscaling; the load test is local only and not in CI; metrics on a separate port; no repository or delivery data in metric labels.
+- Open for the owner: the KEDA choice (versus a plain HPA with a metrics adapter) and the Tempo choice (versus Jaeger) are the two decisions most worth a second look before M4-05 and M4-07 start.

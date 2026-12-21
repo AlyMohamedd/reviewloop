@@ -330,3 +330,71 @@ Done when: `scripts/test-k8s.sh` passes, or the report says exactly why it could
 
 ## M3-09 Deploy docs and roadmap
 Acceptance criteria: `docs/09-deploy.md` lists every manual step (cloud account, cluster, domain and TLS, secrets, GitHub App webhook URL, first install) with cost, and what was not verified; README and roadmap updated.
+
+## Milestone 4: observability, autoscaling, load testing (plan: docs/10-plan-m4.md)
+
+Status: planned, not started. Order as listed. Every ticket keeps the invariants in the plan (dry run default, one comment per pull request, G-04 per-service variables, loopback only, no secret or repository content in metrics, spans or logs, and observability never makes a request fail).
+
+## M4-01 Redis versions match
+Acceptance criteria:
+1. One Redis major version everywhere: the Helm chart default (`images.redis` in `values.yaml`), the CI service container, the testcontainers images in the Go tests, the Python test fixtures, the README and worker README examples all use the same tag as `docker-compose.yml` (currently `redis:8-alpine`).
+2. The golden render `gateway/internal/chartcheck/testdata/rendered-default.yaml` is regenerated with `scripts/check-chart.sh --update`; nothing else in it changes.
+3. A test fails when the Compose, chart and CI tags differ, so they cannot drift again.
+Done when: the Go tests, pytest (including the Redis auth tests against the new image), the Compose smoke test twice, `check-chart.sh` and the Trivy scan pass; on kind the chart's Redis starts and the smoke test passes, or the report says why not. (Redis 8 is also offered under the AGPL; note the licence choice of the `redis` image in the docs.)
+
+## M4-02 Gateway metrics
+Acceptance criteria:
+1. The gateway serves Prometheus metrics on its own port (`METRICS_ADDR`, default `:9100`), not on the webhook port; Compose does not publish it to the host.
+2. Counters for webhooks by outcome (accepted, duplicate, ignored, bad_signature, too_large, busy, invalid), histograms for request and enqueue duration; labels come from fixed sets only.
+3. A failure to serve or update metrics never changes a response; `/healthz`, `/readyz` and the memory limiter behave as before.
+Done when: table-driven tests cover every outcome and a scrape shows the numbers, the existing gateway tests and composecheck pass, and the smoke test passes.
+
+## M4-03 Worker and queue metrics
+Acceptance criteria:
+1. The worker serves `/metrics` on `METRICS_PORT` (default 9101): jobs by result (done, retried, failed, dead_lettered), review duration, GitHub and Gemini call duration and error counts, reclaim count.
+2. Queue depth from Redis at scrape time: stream length, pending entries and age of the oldest pending entry (cached for a few seconds); a Redis error is reported as a scrape-level error metric, not an exception in the job loop.
+3. No repository, pull request, user, delivery id, token or diff in any label or in any metric output; a test scrapes after a job with a secret-looking diff and searches the output.
+Done when: tests pass with a fake Redis and a fake clock, the worker tests still pass (1100+), and the smoke test passes.
+
+## M4-04 Tracing with OpenTelemetry
+Acceptance criteria:
+1. Off unless `OTEL_EXPORTER_OTLP_ENDPOINT` is set; unset means a no-op tracer and no new network connection.
+2. One trace per delivery: gateway span, Redis hand-off (W3C `traceparent` stored in a field of the stream entry and read by the worker; entries without it still work), worker spans for fetch, review and post, with `delivery_id` as an attribute and the trace id added to the JSON log lines.
+3. No secret, diff or comment text in any attribute; an exporter that is down or slow never delays or fails a job or a request (bounded queue, short timeout, drop on overflow).
+Done when: tests with an in-memory exporter check the parent-child links across the Redis hand-off, the no-op mode, the exporter-down case and the absence of secrets; the smoke test passes with tracing off.
+
+## M4-05 Local observability stack
+Acceptance criteria:
+1. A Compose profile `observability` with Prometheus, Grafana, an OpenTelemetry Collector and Tempo, images pinned by tag, every published port on 127.0.0.1, not started by a plain `docker compose up`.
+2. Provisioned from files: Prometheus scrape config and alert rules (queue age over 5 minutes, dead-lettered jobs, gateway 5xx rate, a target down), Grafana data sources and one dashboard (request rate and errors, latency, queue depth and age, worker count). Grafana's admin password comes from `.env` (listed in `.env.example`, "change-me" refused, no default in a committed file).
+3. `docker compose --profile observability up` starts it; after a smoke run the dashboard shows the webhooks and a trace for the delivery is found in Tempo.
+Done when: `promtool check config` and `check rules` pass, a test checks that every dashboard query uses an existing metric, `composecheck` covers the profile (loopback only, pinned tags, no secret value), and the stack was started and checked locally, or the report says why not.
+
+## M4-06 Chart integration
+Acceptance criteria:
+1. Metrics ports on the gateway and worker Services (ClusterIP); an optional `ServiceMonitor` per service (`metrics.serviceMonitor.enabled`, default false); OTLP environment variables only when set; the G-04 per-service variable lists updated in the chart and in `composecheck`.
+2. The NetworkPolicy lets only `metrics.scrapeNamespace` reach the metrics ports; the Ingress still exposes only the webhook path and health.
+3. `check-chart.sh` and `check-terraform.sh` pass with the new values; Terraform passes through the new values without a secret in them.
+Done when: the golden render is regenerated and reviewed, kubeconform (strict) passes, every rule has a chartcheck test, and on kind the metrics port answers from inside the cluster.
+
+## M4-07 Autoscaling on queue depth
+Acceptance criteria:
+1. An optional KEDA `ScaledObject` for the worker (`autoscaling.enabled`, default false, `minReplicas` 1, `maxReplicas` from values) using the Redis Streams trigger, authenticated from the existing Secret by reference; `terminationGracePeriodSeconds` above the longest job; no scale to zero.
+2. Correctness with several workers: N workers on one consumer group process every job exactly once, post one comment per pull request, and leave nothing pending, tested locally with `docker compose up --scale worker=3` and in a unit/integration test with a fake poster.
+3. Scale-down on SIGTERM finishes the current job (existing behaviour kept and tested).
+Done when: the rendered ScaledObject passes kubeconform with the KEDA schema (or the report says it was skipped and why), the multi-worker test passes, and on kind KEDA scales the worker up under a queue of stub jobs and back down, or the report says exactly why that could not run.
+
+## M4-08 Load test
+Acceptance criteria:
+1. `scripts/loadtest/` with a k6 script (signed webhooks, HMAC from a test secret, stub reviewer, dry run) and a runner script using a pinned `grafana/k6` image; scenarios ramp, spike and a short soak; it refuses any host but `127.0.0.1`.
+2. Thresholds: p95 gateway latency, zero lost jobs, zero duplicate comments, queue drained at the end; the run exits non-zero when one fails.
+3. Results saved under `logs/` (ignored by git); the numbers used in the write-up are copied into `docs/11-writeup.md` with the machine and the settings.
+Done when: `k6 inspect` passes in CI, the runner passes locally with the observability stack on, and the report states the measured numbers and what they do not show.
+
+## M4-09 CI additions
+Acceptance criteria: CI runs `promtool` on the config and rules, the dashboard query test, the new Go and Python tests, `composecheck` for the new profile, and Trivy on the new third-party images (HIGH or CRITICAL with a fix fails); action versions pinned like the existing ones, permissions read-only; Dependabot covers the new dependencies and images; the load test itself is not in CI.
+Done when: the workflow file parses (`scripts/check-workflows.sh`) and every command in it was run locally.
+
+## M4-10 Write-up and roadmap
+Acceptance criteria: `docs/11-writeup.md` as described in the plan (problem, architecture, decisions and rejected options, how each invariant is tested, load-test results with the machine, what is not verified); README gets an "Observability" section and the roadmap row; `docs/09-deploy.md` gets the owner's steps for monitoring and KEDA.
+Done when: every number in the write-up is traceable to a log or a command in the document, and README links resolve.
