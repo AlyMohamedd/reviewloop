@@ -226,7 +226,7 @@ services:
 
   # Traces are kept on the container's own disk until it is removed.
   tempo:
-    image: grafana/tempo:2.10.11
+    image: grafana/tempo:3.1.2
     profiles: ["observability"]
     restart: unless-stopped
     command: ["-config.file=/etc/tempo/config.yml"]
