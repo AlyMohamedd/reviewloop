@@ -611,6 +611,10 @@ docker compose --profile observability up -d --build
 
 Grafana is at http://127.0.0.1:3001 (user `admin`) with the "ReviewLoop" dashboard already loaded; Prometheus is at http://127.0.0.1:9090 with the alert rules of `observability/prometheus/alerts.yml`. The gateway (`:9100`) and worker (`:9101`) metrics ports are reachable inside the Compose network only. Every published port is on 127.0.0.1, nothing leaves your machine, and no label holds a repository, pull request, delivery id or token. `bash scripts/check-observability.sh` checks the configs, runs the rules' unit tests with `promtool` and needs only docker and python. Series and rules: [docs/02-spec.md](docs/02-spec.md); plan: [docs/10-plan-m4.md](docs/10-plan-m4.md).
 
+### Load test
+
+`bash scripts/loadtest/run.sh smoke` (or `ramp`, `spike`, `soak`, `all`) sends signed made-up webhooks to the gateway on `127.0.0.1` only and checks that every one became exactly one review. See [scripts/loadtest/README.md](scripts/loadtest/README.md). It does not run in CI.
+
 ## Roadmap
 
 | Milestone | Goal | State |
