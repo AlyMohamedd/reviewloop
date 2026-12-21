@@ -27,6 +27,9 @@ spec:
         - name: worker
           image: {{ include "rl.image" (dict "Values" .Values "Chart" .Chart "name" "worker") }}
           imagePullPolicy: {{ .Values.images.pullPolicy }}
+          ports:
+            - name: metrics
+              containerPort: 9101
           env:
             - name: REDIS_URL
               value: redis://redis:6379/0
@@ -92,3 +95,19 @@ spec:
               - key: github-app.pem
                 path: github-app.pem
         {{- end }}
+---
+# The worker takes no requests. This Service exists so that Prometheus can find
+# its metrics port; ClusterIP only.
+apiVersion: v1
+kind: Service
+metadata:
+  name: worker
+  labels: {{- include "rl.labels" (dict "root" . "name" "worker") | nindent 4 }}
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: worker
+  ports:
+    - name: metrics
+      port: 9101
+      targetPort: metrics

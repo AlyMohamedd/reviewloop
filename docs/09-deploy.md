@@ -90,6 +90,15 @@ If a delivery times out, the problem is DNS, the load balancer, TLS or the ingre
 
 Set `review_dry_run = "false"`, choose a provider (`review_provider = "gemini"` or `"claude"` with its key in `gemini_api_key` or `anthropic_api_key`), and apply again. Comments are then posted to the pull requests of every repository the app is installed on. **Cost:** Claude is billed per token; Gemini's free tier costs nothing but **may use your diffs to improve Google's products**, so use it only on public or throwaway repositories.
 
+## Monitoring and autoscaling (optional)
+
+ReviewLoop exposes Prometheus metrics (gateway on 9100, worker on 9101; series in [02-spec.md](02-spec.md)). The chart does not install a monitoring stack: bring your own (for example kube-prometheus-stack, or your provider's managed Prometheus) and point it at the two Services.
+
+1. Install the Prometheus Operator's stack in a namespace, by default `monitoring`. Pods of that namespace, and only that one, may reach the metrics ports (the chart's NetworkPolicy; `metrics_scrape_namespace` in Terraform, `metrics.scrapeNamespace` in Helm; empty closes them).
+2. With the Operator, set `metrics_service_monitor = true` (`metrics.serviceMonitor.enabled`) and, if your Prometheus selects ServiceMonitors by label, add it under `metrics.serviceMonitor.labels` (kube-prometheus-stack wants `release: <its release name>`). Without the Operator, scrape `gateway:9100` and `worker:9101` by service discovery.
+3. The alert rules and the Grafana dashboard of the local stack are under `observability/`; import them into your own stack. Alert delivery (Alertmanager receivers, paging) is yours.
+4. Nothing here is verified against a real Prometheus: the chart is rendered, validated (including the ServiceMonitor against its CRD schema) and its metrics ports are checked on a local kind cluster; scraping by a real operator is not.
+
 ## Running it
 
 - **Updates:** push a new tag, change `image_tag`, apply. Dependabot proposes dependency and base-image updates weekly; the weekly scan fails when a new vulnerability with a fix appears.

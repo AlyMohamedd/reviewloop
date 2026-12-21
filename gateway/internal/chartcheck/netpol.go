@@ -19,6 +19,9 @@ var (
 	// IngressController stands for a pod of the ingress controller's namespace.
 	IngressController = Peer{NS: map[string]string{"kubernetes.io/metadata.name": "ingress-nginx"}}
 	dnsServer         = Peer{NS: map[string]string{"kubernetes.io/metadata.name": "kube-system"}}
+	// Monitoring stands for a pod of the namespace metrics.scrapeNamespace names
+	// (default "monitoring"): Prometheus.
+	Monitoring = Peer{NS: map[string]string{"kubernetes.io/metadata.name": "monitoring"}}
 )
 
 func pod(name string) Peer { return Peer{Pod: name, NS: inNamespace} }
@@ -171,8 +174,11 @@ func CheckPolicies(docs []Doc) []string {
 		proto string
 	}{"gateway": {8080, "TCP"}, "redis": {6379, "TCP"}, "postgres": {5432, "TCP"}, "api": {8081, "TCP"},
 		"dashboard": {3000, "TCP"}, "worker": {9, "TCP"}}
+	// Metrics ports (M4-06), 9100 on the gateway and 9101 on the worker, are in
+	// the allowed list below and in the ports tried: only the monitoring
+	// namespace may reach them.
 	internet := Peer{IP: "140.82.112.3"}
-	sources := map[string]Peer{"ingress-controller": IngressController, "internet": internet}
+	sources := map[string]Peer{"ingress-controller": IngressController, "internet": internet, "monitoring": Monitoring}
 	for name := range pods {
 		sources[name] = pod(name)
 	}
@@ -183,6 +189,8 @@ func CheckPolicies(docs []Doc) []string {
 		"worker>postgres:5432/TCP":            true,
 		"api>postgres:5432/TCP":               true,
 		"dashboard>api:8081/TCP":              true,
+		"monitoring>gateway:9100/TCP":         true,
+		"monitoring>worker:9101/TCP":          true,
 	}
 	var problems []string
 	have := false
@@ -202,7 +210,7 @@ func CheckPolicies(docs []Doc) []string {
 	// Every pair of sources and pods, on the pod's own port, and on a few others.
 	for _, s := range names {
 		for dname, dp := range pods {
-			for _, port := range []int{dp.port, 22, 80, 443, 6379, 5432, 8080, 8081, 3000} {
+			for _, port := range []int{dp.port, 22, 80, 443, 6379, 5432, 8080, 8081, 3000, 9100, 9101} {
 				key := fmt.Sprintf("%s>%s:%d/TCP", s, dname, port)
 				want := allowed[key]
 				if s == dname {

@@ -25,6 +25,8 @@ spec:
           ports:
             - name: http
               containerPort: 8080
+            - name: metrics
+              containerPort: 9100
           env:
             {{- include "rl.secretEnv" (dict "root" . "name" "WEBHOOK_SECRET") | nindent 12 }}
             - name: REDIS_URL
@@ -57,3 +59,7 @@ spec:
     - name: http
       port: 8080
       targetPort: http
+    # Prometheus metrics: ClusterIP only, and not in the Ingress.
+    - name: metrics
+      port: 9100
+      targetPort: metrics

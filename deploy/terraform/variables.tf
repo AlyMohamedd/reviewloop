@@ -80,6 +80,18 @@ variable "storage_class_name" {
   default     = ""
 }
 
+variable "metrics_scrape_namespace" {
+  description = "The one namespace whose pods may reach the metrics ports (9100, 9101). Empty: none may. kube-prometheus-stack uses \"monitoring\"."
+  type        = string
+  default     = "monitoring"
+}
+
+variable "metrics_service_monitor" {
+  description = "Create ServiceMonitor objects for the Prometheus Operator. Needs its CRD in the cluster, so the default is false."
+  type        = bool
+  default     = false
+}
+
 # ---- Behaviour -----------------------------------------------------------
 
 variable "review_dry_run" {

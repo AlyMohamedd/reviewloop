@@ -94,7 +94,7 @@ func Check(docs []Doc, defaults bool) []string {
 			report("%s %s: the chart must not create Secrets", kind, name(d))
 		case "Ingress":
 			checkIngress(d, report)
-		case "NetworkPolicy", "PersistentVolumeClaim", "ConfigMap":
+		case "NetworkPolicy", "PersistentVolumeClaim", "ConfigMap", "ServiceMonitor":
 		default:
 			report("unexpected kind %s %s", kind, name(d))
 		}
@@ -104,6 +104,7 @@ func Check(docs []Doc, defaults bool) []string {
 			report("no workload for service %s", service)
 		}
 	}
+	checkMetrics(docs, report)
 	sort.Strings(problems)
 	return problems
 }
@@ -239,6 +240,80 @@ func checkIngress(d Doc, report func(string, ...any)) {
 			if str(get(p, "path")) != "/webhooks/github" || str(get(p, "backend", "service", "name")) != "gateway" {
 				report("ingress: only the gateway's /webhooks/github may be published, found %s -> %s",
 					str(get(p, "path")), str(get(p, "backend", "service", "name")))
+			}
+		}
+	}
+}
+
+// metricsPorts are the metrics ports of the services that have them (M4-02, M4-03).
+var metricsPorts = map[string]int{"gateway": 9100, "worker": 9101}
+
+// checkMetrics: the gateway and worker declare a container port "metrics" with
+// the number the program listens on, their Service names it, and every
+// ServiceMonitor selects a Service of the release and names one of its ports.
+// (That no other port reaches the outside is the Service type and Ingress rules.)
+func checkMetrics(docs []Doc, report func(string, ...any)) {
+	servicePorts := map[string][]string{}   // service name -> port names
+	serviceLabels := map[string]map[string]string{}
+	for _, d := range docs {
+		switch str(d["kind"]) {
+		case "Deployment":
+			want, ok := metricsPorts[name(d)]
+			if !ok {
+				continue
+			}
+			found := false
+			for _, c := range list(get(d, "spec", "template", "spec", "containers")) {
+				for _, p := range list(get(c, "ports")) {
+					if str(get(p, "name")) == "metrics" {
+						found = true
+						if got, _ := get(p, "containerPort").(int); got != want {
+							report("%s: metrics containerPort is %v, the program listens on %d", name(d), get(p, "containerPort"), want)
+						}
+					}
+				}
+			}
+			if !found {
+				report("%s: no container port named metrics", name(d))
+			}
+		case "Service":
+			labels := labelMap(get(d, "metadata", "labels"))
+			serviceLabels[name(d)] = labels
+			for _, p := range list(get(d, "spec", "ports")) {
+				servicePorts[name(d)] = append(servicePorts[name(d)], str(get(p, "name")))
+			}
+		}
+	}
+	for service := range metricsPorts {
+		if !slices.Contains(servicePorts[service], "metrics") {
+			report("service %s: no port named metrics", service)
+		}
+	}
+	for _, d := range docs {
+		if str(d["kind"]) != "ServiceMonitor" {
+			continue
+		}
+		selector := labelMap(get(d, "spec", "selector", "matchLabels"))
+		if len(selector) == 0 {
+			report("ServiceMonitor %s: selector is empty, it would select every service", name(d))
+			continue
+		}
+		var matched []string
+		for service, labels := range serviceLabels {
+			if hasLabels(labels, selector) {
+				matched = append(matched, service)
+			}
+		}
+		if len(matched) != 1 {
+			report("ServiceMonitor %s: selector matches %d services of the release, want exactly 1", name(d), len(matched))
+			continue
+		}
+		if len(list(get(d, "spec", "endpoints"))) == 0 {
+			report("ServiceMonitor %s: no endpoints", name(d))
+		}
+		for _, e := range list(get(d, "spec", "endpoints")) {
+			if port := str(get(e, "port")); !slices.Contains(servicePorts[matched[0]], port) {
+				report("ServiceMonitor %s: port %q is not a port of service %s", name(d), port, matched[0])
 			}
 		}
 	}

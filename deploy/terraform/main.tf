@@ -78,5 +78,9 @@ resource "helm_release" "reviewloop" {
       enabled                          = var.network_policy_enabled
       ingressControllerNamespaceLabels = { "kubernetes.io/metadata.name" = var.ingress_controller_namespace }
     }
+    metrics = {
+      scrapeNamespace = var.metrics_scrape_namespace
+      serviceMonitor  = { enabled = var.metrics_service_monitor }
+    }
   })]
 }

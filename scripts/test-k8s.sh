@@ -105,6 +105,23 @@ done
 sleep 3
 [ "$(kubectl -n reviewloop logs deploy/worker | grep "$delivery" | grep -c 'dry run: review comment not posted')" = 1 ] || bad "a second review appeared"
 
+say "metrics: the gateway (9100) and worker (9101) answer, and count the job"
+kubectl -n reviewloop port-forward svc/gateway 19100:9100 >"$OUT/pf-gm.log" 2>&1 & PIDS+=($!)
+kubectl -n reviewloop port-forward svc/worker 19101:9101 >"$OUT/pf-wm.log" 2>&1 & PIDS+=($!)
+gm=; wm=
+for _ in $(seq 1 30); do
+  gm=$(curl -s --noproxy '*' --max-time 3 http://127.0.0.1:19100/metrics); wm=$(curl -s --noproxy '*' --max-time 3 http://127.0.0.1:19101/metrics)
+  echo "$gm" | grep -q 'reviewloop_gateway_webhooks_total' && echo "$wm" | grep -q 'reviewloop_worker_jobs_total' && break; sleep 1
+done
+echo "$gm" | grep -q 'reviewloop_gateway_webhooks_total{outcome="accepted"} 1' && echo "gateway: 1 accepted" || bad "gateway metrics do not show one accepted webhook"
+echo "$gm" | grep -q 'reviewloop_gateway_webhooks_total{outcome="duplicate"} 1' && echo "gateway: 1 duplicate" || bad "gateway metrics do not show the duplicate"
+echo "$wm" | grep -q 'reviewloop_worker_jobs_total{result="done"} 1' && echo "worker: 1 job done" || bad "worker metrics do not show one finished job"
+echo "$wm" | grep -q 'reviewloop_queue_scrape_up 1' && echo "worker: queue readable" || bad "worker cannot read the queue"
+for leak in "$delivery" "$TF_VAR_webhook_secret" rl-fixture-org widget-service; do
+  echo "$gm$wm" | grep -qF "$leak" && bad "the metrics output holds request data ($leak)"
+done
+[ "$(curl -s --noproxy '*' -o /dev/null -w '%{http_code}' --max-time 3 http://127.0.0.1:18080/metrics)" = 404 ] && echo "webhook port has no /metrics: 404" || bad "/metrics is served on the webhook port"
+
 say "the API and dashboard see the record"
 for _ in $(seq 1 20); do
   body=$(curl -s --noproxy '*' --max-time 5 -H "Authorization: Bearer $TF_VAR_dashboard_token" http://127.0.0.1:13000/api/reviews)
@@ -124,8 +141,12 @@ echo "gateway -> postgres       $gp   (must be denied)"
 if [ "$dr$dp$gp" = nonono ]; then echo "NETPOL: enforced by this cluster"; else echo "NETPOL: NOT enforced by this cluster's network plugin (kind's default); the policies are not exercised here"; fi
 
 say "a worker pod that is killed comes back and the queue keeps working"
-kubectl -n reviewloop delete pod -l app.kubernetes.io/name=worker --wait=false >/dev/null
-sleep 3; kubectl -n reviewloop wait --for=condition=Ready pod -l app.kubernetes.io/name=worker --timeout=180s >/dev/null && echo "worker pod ready again" || bad "worker did not come back"
+old_pod=$(kubectl -n reviewloop get pod -l app.kubernetes.io/name=worker -o name | head -1)
+kubectl -n reviewloop delete "$old_pod" --wait=false >/dev/null
+# Wait until the killed pod is really gone: waiting on the label alone can pick
+# up the terminating pod and fail with "not found" when it disappears mid-wait.
+kubectl -n reviewloop wait --for=delete "$old_pod" --timeout=120s >/dev/null 2>&1 || true
+kubectl -n reviewloop wait --for=condition=Ready pod -l app.kubernetes.io/name=worker --timeout=180s >/dev/null && echo "worker pod ready again" || bad "worker did not come back"
 d2="k8s2-$(date +%s)-$RANDOM"; delivery=$d2
 c=$(send); [ "$c" = 202 ] || bad "after the restart the gateway answered $c"
 for _ in $(seq 1 40); do kubectl -n reviewloop logs deploy/worker 2>/dev/null | grep "$d2" | grep -q 'dry run: review comment not posted' && break; sleep 1; done
