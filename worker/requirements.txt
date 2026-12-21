@@ -10,3 +10,8 @@ requests==2.34.2
 # Comes with requests; pinned because diff_fetcher.py uses read1 directly.
 urllib3==2.8.1
 prometheus-client==0.27.0
+
+# Tracing (tracing.py): off unless OTEL_EXPORTER_OTLP_ENDPOINT is set.
+opentelemetry-api==1.46.2
+opentelemetry-sdk==1.46.2
+opentelemetry-exporter-otlp-proto-http==1.46.2

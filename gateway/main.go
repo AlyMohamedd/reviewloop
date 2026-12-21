@@ -2,6 +2,7 @@
 package main
 
 import (
+	"context"
 	"log/slog"
 	"net/http"
 	"os"
@@ -25,6 +26,17 @@ func main() {
 
 	// Metrics on their own port. If it cannot be opened the gateway runs
 	// without them: observability never keeps a webhook from being taken.
+	// Tracing is off unless OTEL_EXPORTER_OTLP_ENDPOINT is set; it never fails a request.
+	tr := newTracing(os.Getenv)
+	if tr != nil {
+		slog.Info("tracing on")
+		defer func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			defer cancel()
+			tr.shutdown(ctx)
+		}()
+	}
+
 	m := newMetrics()
 	if msrv, addr, err := startMetricsServer(metricsAddr(), m); err != nil {
 		slog.Warn("metrics server not started", "error", err.Error())
@@ -33,8 +45,8 @@ func main() {
 		slog.Info("metrics listening", "addr", addr)
 	}
 
-	server := newServer(listenAddr, newHandlerWithMetrics(redisPinger{client}, redisQueue{client}, webhookSecret(),
-		newBodyLimiter(bodyBudget, smallBody, bodyHeadroom), m))
+	server := newServer(listenAddr, newHandlerObserved(redisPinger{client}, redisQueue{client}, webhookSecret(),
+		newBodyLimiter(bodyBudget, smallBody, bodyHeadroom), m, tr))
 	slog.Info("gateway listening", "addr", listenAddr)
 	if err := server.ListenAndServe(); err != nil {
 		slog.Error("server stopped", "error", err.Error())

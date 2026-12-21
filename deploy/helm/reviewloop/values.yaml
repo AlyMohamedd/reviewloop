@@ -104,3 +104,10 @@ metrics:
     # Extra labels, for an operator that selects ServiceMonitors by label
     # (kube-prometheus-stack wants "release: <its release name>").
     labels: {}
+
+# Tracing (M4-04). Empty: off, nothing is sent. An OTLP/HTTP address of a collector in
+# the cluster turns it on in the gateway and the worker. The chart does NOT open
+# network egress to it: the NetworkPolicy of the gateway and worker has no rule for a
+# collector, so add one for your collector's namespace and port, or tracing stays dark.
+tracing:
+  otlpEndpoint: ""

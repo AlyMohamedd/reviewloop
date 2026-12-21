@@ -39,7 +39,7 @@ Prometheus text format, served on a port of its own (`METRICS_ADDR`, default `:9
 
 ## Job contract
 
-Stream entries have one field, "payload", holding JSON:
+Stream entries have the field "payload", holding JSON, and, only when tracing is on (ticket M4-04), a second field "traceparent" with the W3C trace context of the gateway's span (`00-<32 hex>-<16 hex>-<2 hex>`). The worker reads it when present and ignores it when absent or malformed. The payload:
 
 ~~~
 {
@@ -120,6 +120,7 @@ One function: review(diff_text, metadata) returning a review result. Three imple
 | GEMINI_API_KEY | worker | Optional. Needed for REVIEW_PROVIDER=gemini. The free tier may use prompts to improve Google products |
 | GEMINI_MODEL | worker | Optional. Overrides the default Gemini model |
 | REVIEW_DRY_RUN | worker | "true" by default. Set "false" to post comments |
+| OTEL_EXPORTER_OTLP_ENDPOINT | both | Optional (ticket M4-04). An OTLP/HTTP collector address, such as http://otel-collector:4318. Empty or unset: tracing is off and nothing is sent. Spans hold fixed names only (gateway.webhook, gateway.enqueue, worker.job, worker.external_call with peer.service github or gemini, and reviewloop.outcome), never a repository, pull request, delivery id, token or diff; the trace id is added to log lines. Spans wait in a bounded queue (512) and are exported with a 2 s timeout in the background, then dropped: a collector that is down never fails or delays a request or job |
 
 ## Non-functional requirements
 

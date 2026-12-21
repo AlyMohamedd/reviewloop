@@ -21,6 +21,8 @@ from prometheus_client import CollectorRegistry, Counter, Histogram
 from prometheus_client.core import CounterMetricFamily, GaugeMetricFamily
 from prometheus_client.exposition import CONTENT_TYPE_LATEST, generate_latest
 
+import tracing
+
 log = logging.getLogger("worker")
 
 DEFAULT_PORT = 9101
@@ -185,7 +187,8 @@ def external(service):
         def timed(*args, **kwargs):
             target, start = _active, time.monotonic()
             try:
-                result = function(*args, **kwargs)
+                with tracing.external_span(service):
+                    result = function(*args, **kwargs)
             except BaseException:
                 if target:
                     target.external_call(service, "error", time.monotonic() - start)

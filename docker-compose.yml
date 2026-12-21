@@ -83,6 +83,8 @@ services:
       WEBHOOK_SECRET: ${WEBHOOK_SECRET:-}
       REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
       REDIS_PASSWORD: *redis-password
+      # Tracing (M4-04): empty means off. See "Observability" in README.md.
+      OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
     ports:
       - "127.0.0.1:8080:8080"
     healthcheck:
@@ -111,6 +113,7 @@ services:
       GEMINI_API_KEY: ${GEMINI_API_KEY:-}
       GEMINI_MODEL: ${GEMINI_MODEL:-}
       REVIEW_DRY_RUN: ${REVIEW_DRY_RUN:-true}
+      OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
       POSTGRES_PASSWORD: *postgres-password
       POSTGRES_HOST: ${POSTGRES_HOST:-postgres}
       POSTGRES_PORT: ${POSTGRES_PORT:-}

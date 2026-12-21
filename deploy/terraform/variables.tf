@@ -92,6 +92,12 @@ variable "metrics_service_monitor" {
   default     = false
 }
 
+variable "tracing_otlp_endpoint" {
+  description = "OTLP/HTTP address of a collector for traces. Empty: tracing off. The chart does not open network egress to it."
+  type        = string
+  default     = ""
+}
+
 # ---- Behaviour -----------------------------------------------------------
 
 variable "review_dry_run" {

@@ -45,6 +45,8 @@ spec:
               value: {{ .Values.geminiModel | quote }}
             - name: REVIEW_DRY_RUN
               value: {{ .Values.reviewDryRun | quote }}
+            - name: OTEL_EXPORTER_OTLP_ENDPOINT
+              value: {{ .Values.tracing.otlpEndpoint | quote }}
             {{- include "rl.secretEnv" (dict "root" . "name" "POSTGRES_PASSWORD") | nindent 12 }}
             - name: POSTGRES_HOST
               value: postgres

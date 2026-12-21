@@ -99,6 +99,10 @@ ReviewLoop exposes Prometheus metrics (gateway on 9100, worker on 9101; series i
 3. The alert rules and the Grafana dashboard of the local stack are under `observability/`; import them into your own stack. Alert delivery (Alertmanager receivers, paging) is yours.
 4. Nothing here is verified against a real Prometheus: the chart is rendered, validated (including the ServiceMonitor against its CRD schema) and its metrics ports are checked on a local kind cluster; scraping by a real operator is not.
 
+### Tracing (optional)
+
+`tracing.otlpEndpoint` (Terraform: `tracing_otlp_endpoint`; empty: off) sets `OTEL_EXPORTER_OTLP_ENDPOINT` on the gateway and worker. The chart does not open network egress to a collector: add a NetworkPolicy for your collector's namespace and port, or the spans are dropped (they never block a request or job). Not verified on a cluster.
+
 ## Running it
 
 - **Updates:** push a new tag, change `image_tag`, apply. Dependabot proposes dependency and base-image updates weekly; the weekly scan fails when a new vulnerability with a fix appears.

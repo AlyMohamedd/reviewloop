@@ -12,6 +12,7 @@ import migrate
 from consumer import Consumer, Stop, connect
 from handler import handle_job
 import metrics
+import tracing
 from logs import setup_logging
 from records import Recorder
 from reviewer import ReviewerConfigError, make_reviewer
@@ -59,6 +60,10 @@ def main():
     if metrics_server:
         log.info("metrics listening", extra={"port": metrics_server.server_address[1]})
 
+    # Tracing is off unless OTEL_EXPORTER_OTLP_ENDPOINT is set, and never fails a job.
+    if tracing.setup():
+        log.info("tracing on")
+
     stop = Stop()
     install_signal_handlers(stop)
     # In the background: a database that is down never holds up a job.
@@ -73,6 +78,7 @@ def main():
         recorder.close()
     if metrics_server:
         metrics_server.shutdown()
+    tracing.shutdown()
     client.close()
     log.info("worker stopped")
     return 0

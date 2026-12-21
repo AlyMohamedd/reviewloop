@@ -359,7 +359,7 @@ Done when: tests pass with a fake Redis and a fake clock, the worker tests still
 ## M4-04 Tracing with OpenTelemetry
 Acceptance criteria:
 1. Off unless `OTEL_EXPORTER_OTLP_ENDPOINT` is set; unset means a no-op tracer and no new network connection.
-2. One trace per delivery: gateway span, Redis hand-off (W3C `traceparent` stored in a field of the stream entry and read by the worker; entries without it still work), worker spans for fetch, review and post, with `delivery_id` as an attribute and the trace id added to the JSON log lines.
+2. One trace per delivery: gateway span, Redis hand-off (W3C `traceparent` stored in a field of the stream entry and read by the worker; entries without it still work), worker spans for fetch, review and post, with no `delivery_id`, repository or any request data as an attribute (owner's rule for the M4 run; the trace id is added to the log lines instead, so a log line leads to its trace) and the trace id added to the JSON log lines.
 3. No secret, diff or comment text in any attribute; an exporter that is down or slow never delays or fails a job or a request (bounded queue, short timeout, drop on overflow).
 Done when: tests with an in-memory exporter check the parent-child links across the Redis hand-off, the no-op mode, the exporter-down case and the absence of secrets; the smoke test passes with tracing off.
 

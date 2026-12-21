@@ -566,6 +566,8 @@ spec:
                   name: reviewloop-secrets
                   key: REDIS_PASSWORD
                   optional: false
+            - name: OTEL_EXPORTER_OTLP_ENDPOINT
+              value: ""
           readinessProbe:
             httpGet: {path: /readyz, port: http}
             periodSeconds: 5
@@ -661,6 +663,8 @@ spec:
               value: ""
             - name: REVIEW_DRY_RUN
               value: "true"
+            - name: OTEL_EXPORTER_OTLP_ENDPOINT
+              value: ""
             - name: POSTGRES_PASSWORD
               valueFrom:
                 secretKeyRef:

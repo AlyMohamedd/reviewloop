@@ -32,6 +32,8 @@ spec:
             - name: REDIS_URL
               value: redis://redis:6379/0
             {{- include "rl.secretEnv" (dict "root" . "name" "REDIS_PASSWORD") | nindent 12 }}
+            - name: OTEL_EXPORTER_OTLP_ENDPOINT
+              value: {{ .Values.tracing.otlpEndpoint | quote }}
           readinessProbe:
             httpGet: {path: /readyz, port: http}
             periodSeconds: 5

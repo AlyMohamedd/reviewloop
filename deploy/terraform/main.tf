@@ -78,6 +78,7 @@ resource "helm_release" "reviewloop" {
       enabled                          = var.network_policy_enabled
       ingressControllerNamespaceLabels = { "kubernetes.io/metadata.name" = var.ingress_controller_namespace }
     }
+    tracing = { otlpEndpoint = var.tracing_otlp_endpoint }
     metrics = {
       scrapeNamespace = var.metrics_scrape_namespace
       serviceMonitor  = { enabled = var.metrics_service_monitor }

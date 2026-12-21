@@ -20,10 +20,10 @@ var Allowed = map[string][]string{
 	"redis":    {"REDIS_PASSWORD"}, // as REDISCLI_AUTH
 	"postgres": {"POSTGRES_PASSWORD", "POSTGRES_USER", "POSTGRES_DB"},
 	// Faces the internet.
-	"gateway": {"WEBHOOK_SECRET", "REDIS_URL", "REDIS_PASSWORD"},
+	"gateway": {"WEBHOOK_SECRET", "REDIS_URL", "REDIS_PASSWORD", "OTEL_EXPORTER_OTLP_ENDPOINT"},
 	"worker": append([]string{"REDIS_URL", "REDIS_PASSWORD", "GITHUB_TOKEN", "REVIEW_PROVIDER",
 		"ANTHROPIC_API_KEY", "GEMINI_API_KEY", "GEMINI_MODEL", "REVIEW_DRY_RUN",
-		"GITHUB_APP_ID"}, database...),
+		"GITHUB_APP_ID", "OTEL_EXPORTER_OTLP_ENDPOINT"}, database...),
 	"api": append([]string{"DASHBOARD_TOKEN", "GITHUB_APP_CLIENT_ID", "GITHUB_APP_CLIENT_SECRET",
 		"DASHBOARD_ALLOWED_LOGINS", "SESSION_SECRET"}, database...),
 	"dashboard": {},

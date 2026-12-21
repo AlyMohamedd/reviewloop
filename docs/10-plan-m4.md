@@ -41,3 +41,5 @@ See [03-tickets.md](03-tickets.md), M4-01 to M4-10. Order: M4-01 Redis versions 
 ## Not in this milestone
 
 A real monitoring stack in a real cluster, alert delivery (Alertmanager receivers, paging), log aggregation, long-term metric storage, a managed-database module, TLS and DNS (the owner's, see [09-deploy.md](09-deploy.md)), autoscaling the gateway (it holds no queue; scale it by hand with replicas), load tests against anything but loopback.
+
+**Change made while building M4-04:** this plan and ticket M4-04 first had `delivery_id` as a span attribute. The rule for the M4 run is that no delivery id, repository name, token or diff content goes into any metric label, span attribute or new log line, so spans hold fixed names only and the trace id in the log lines (next to the existing `delivery_id`) is the link between a log line and a trace.
