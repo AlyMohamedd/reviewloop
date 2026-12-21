@@ -11,6 +11,7 @@ import github_auth
 import migrate
 from consumer import Consumer, Stop, connect
 from handler import handle_job
+import metrics
 from logs import setup_logging
 from records import Recorder
 from reviewer import ReviewerConfigError, make_reviewer
@@ -50,6 +51,14 @@ def main():
         log.error("REDIS_URL is missing or invalid")
         return 1
 
+    # Metrics never keep the worker from starting or from taking a job.
+    worker_metrics = metrics.WorkerMetrics(client=client)
+    metrics.install(worker_metrics)
+    address = metrics.listen_address()
+    metrics_server = metrics.start_server(worker_metrics, address) if address else None
+    if metrics_server:
+        log.info("metrics listening", extra={"port": metrics_server.server_address[1]})
+
     stop = Stop()
     install_signal_handlers(stop)
     # In the background: a database that is down never holds up a job.
@@ -59,9 +68,11 @@ def main():
     handler = partial(handle_job, reviewer=reviewer)
     database = migrate.settings()
     recorder = Recorder(database) if database else None
-    Consumer(client, handler, name, recorder=recorder).run(stop)
+    Consumer(client, handler, name, recorder=recorder, metrics=worker_metrics).run(stop)
     if recorder:
         recorder.close()
+    if metrics_server:
+        metrics_server.shutdown()
     client.close()
     log.info("worker stopped")
     return 0

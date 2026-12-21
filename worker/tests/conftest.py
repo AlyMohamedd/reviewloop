@@ -40,6 +40,9 @@ def clean_environment(monkeypatch):
     # No app unless a test sets one up.
     github_auth.set_app(None)
     monkeypatch.setenv("NO_PROXY", "127.0.0.1,localhost")
+    # Worker processes started by tests take a free loopback port for /metrics,
+    # so two of them never fight over the default one.
+    monkeypatch.setenv("METRICS_ADDR", "127.0.0.1:0")
 
 
 @pytest.fixture

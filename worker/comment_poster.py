@@ -30,6 +30,7 @@ import requests
 from urllib3.exceptions import HTTPError
 
 import github_auth
+import metrics
 from diff_fetcher import API_URL, API_VERSION, bearer_auth, rate_limit_headers
 from jobs import is_valid_repo, is_valid_sha
 
@@ -308,6 +309,7 @@ def update_comment(repo, comment_id, body, token, *, base_url=API_URL,
                   token, (connect_timeout, read_timeout), expected=200, may_be_gone=True)
 
 
+@metrics.external("github")
 def _write(send, url, body, token, timeouts, *, expected, may_be_gone=False):
     try:
         auth = bearer_auth(token)
@@ -455,6 +457,7 @@ class _Getter:
         self.auth, self.give_up_at = auth, give_up_at
         self.timeouts = (connect_timeout, read_timeout)
 
+    @metrics.external("github")
     def __call__(self, url):
         """(status, link header, body). The body is read only for a 200. A rate
         limit, or any failure to talk to GitHub, raises."""

@@ -101,6 +101,10 @@ GET only. `/healthz` (`{"status":"ok"}`) needs no token and does not check the d
 }
 ~~~
 
+## Metrics
+
+`metrics.py` serves Prometheus metrics for the worker and the queue on `METRICS_ADDR` (default `:9101`; `off` disables it), `/metrics` only. The `api` service, which runs the same image, starts no metrics server. Series and rules: docs/02-spec.md, "Worker and queue metrics". `tests/test_metrics.py` runs against a real Redis with a fake clock.
+
 ## Reviewers
 
 `REVIEW_PROVIDER` picks the reviewer (`stub`, `claude` or `gemini`). Unset, it is the stub when `ANTHROPIC_API_KEY` is empty (the default) and Claude when it is set. `REVIEW_PROVIDER=gemini` with `GEMINI_API_KEY` (and optionally `GEMINI_MODEL`) sends the diff to Google's Gemini API instead, in `gemini_reviewer.py`; it shares the schema, prompt and parsing in `reviewer.py`. A bad setting (an unknown provider, or `claude` or `gemini` without its key or with a malformed key or model) makes `main.py` log an error and exit with status 1 before it connects to Redis; the message never contains a key. **The free Gemini tier may use prompts to improve Google's products, so use it only on public or throwaway repositories** (the root README has the details). A Gemini 429, 5xx or network error fails that call at once with `Retry-After` logged, and nothing sleeps or retries inside the job. Gemini reviews a larger diff file by file (small files together, at most 8 calls, 3 at a time); if some calls fail, the job is retried while attempts remain, and only the last attempt posts the others' findings and names the files not reviewed; if all fail the job fails. The consumer tells the handler the attempt (`Job.attempt`, `Job.last_attempt`).

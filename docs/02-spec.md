@@ -64,6 +64,10 @@ Stream entries have one field, "payload", holding JSON:
 5. XACK the message only after the comment is posted, updated or logged, or the job is skipped (below).
 6. On any failure, leave the message unacknowledged. A reclaim step (XAUTOCLAIM, idle over 60 seconds) redelivers it. After 3 delivery attempts the job is copied to the stream "reviews:dead" with the error text and then acknowledged.
 
+### Worker and queue metrics (ticket M4-03)
+
+The worker serves `/metrics` (Prometheus text format, nothing else) on `METRICS_ADDR` (default `:9101`, `off` turns it off; a port that cannot be opened is logged and the worker runs without it). It is not published by Compose and is not behind any Ingress. Series: `reviewloop_worker_jobs_total{result}` (done, skipped, retried, dead_lettered: one per attempt decided), `reviewloop_worker_job_duration_seconds`, `reviewloop_worker_reclaims_total`, `reviewloop_worker_external_calls_total{service,outcome}` and `reviewloop_worker_external_call_duration_seconds{service}` (service: github, gemini; outcome: ok, error), and the queue as read from Redis when scraped (cached 5 s): `reviewloop_queue_stream_length`, `reviewloop_queue_pending_entries`, `reviewloop_queue_unread_entries`, `reviewloop_queue_backlog_entries` (pending plus unread, the figure an autoscaler uses), `reviewloop_queue_oldest_pending_age_seconds` (from the entry ID), `reviewloop_dead_stream_length`, `reviewloop_queue_scrape_up` and `reviewloop_queue_scrape_errors_total`. A Redis error shows as `scrape_up 0` and an error count, never as an exception in a job or a scrape. No repository, pull request, delivery id, token, error text or diff is ever a label, and every update is guarded so a metrics bug cannot fail or delay a job. Claude calls are not timed yet.
+
 ### One comment per pull request (ticket G-05)
 
 In a live run, before the diff fetch and the review, the worker looks for the comment it already has: of the comments by the token's own account (GET /user) whose first line is this pull request's hidden marker `<!-- reviewloop:v1 repo=<owner/name> pr=<n> head=<sha> -->`, the one with the highest ID.

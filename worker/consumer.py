@@ -90,11 +90,12 @@ class Consumer:
     return a records.Result. recorder, if given, gets a records.JobRecord."""
 
     def __init__(self, client, handler, name, *, claim_idle_ms=CLAIM_IDLE_MS,
-                 block_ms=BLOCK_MS, max_attempts=MAX_ATTEMPTS, recorder=None):
+                 block_ms=BLOCK_MS, max_attempts=MAX_ATTEMPTS, recorder=None, metrics=None):
         self.client = client
         self.handler = handler
         self.name = name
         self.recorder = recorder
+        self.metrics = metrics
         self.claim_idle_ms = claim_idle_ms
         self.block_ms = block_ms
         self.max_attempts = max_attempts
@@ -169,6 +170,8 @@ class Consumer:
             JOB_STREAM, GROUP, min=entry_id, max=entry_id, count=1)
         if not pending:
             return False
+        if self.metrics:
+            self.metrics.reclaimed()
         self._process(entry_id, fields, deliveries=pending[0]["times_delivered"])
         return True
 
@@ -237,6 +240,8 @@ class Consumer:
             log.warning("job completed but was no longer pending")
 
     def _record(self, entry_id, payload, status, attempts, **outcome):
+        if self.metrics:
+            self.metrics.job_attempt(status, outcome.get("duration_ms"))
         if self.recorder is None:
             return
         try:

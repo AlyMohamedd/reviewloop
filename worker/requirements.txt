@@ -9,3 +9,4 @@ redis==8.2.1
 requests==2.34.2
 # Comes with requests; pinned because diff_fetcher.py uses read1 directly.
 urllib3==2.8.1
+prometheus-client==0.27.0
