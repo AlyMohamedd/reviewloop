@@ -191,7 +191,7 @@ services:
   # on 127.0.0.1. Nothing here sends data off this machine.
 
   prometheus:
-    image: prom/prometheus:v3.5.0
+    image: prom/prometheus:v3.5.5
     profiles: ["observability"]
     restart: unless-stopped
     command:
@@ -212,7 +212,7 @@ services:
 
   # Receives traces from the gateway and worker and hands them to Tempo.
   otel-collector:
-    image: otel/opentelemetry-collector:0.130.0
+    image: otel/opentelemetry-collector:0.167.0
     profiles: ["observability"]
     restart: unless-stopped
     command: ["--config=/etc/otelcol/config.yml"]
@@ -223,7 +223,7 @@ services:
 
   # Traces are kept on the container's own disk until it is removed.
   tempo:
-    image: grafana/tempo:2.8.1
+    image: grafana/tempo:2.10.11
     profiles: ["observability"]
     restart: unless-stopped
     command: ["-config.file=/etc/tempo/config.yml"]
@@ -231,7 +231,7 @@ services:
       - ./observability/tempo.yml:/etc/tempo/config.yml:ro
 
   grafana:
-    image: grafana/grafana:12.1.0
+    image: grafana/grafana:12.4.17
     profiles: ["observability"]
     restart: unless-stopped
     environment:

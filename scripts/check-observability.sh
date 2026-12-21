@@ -54,10 +54,21 @@ PY
 if [ "${1:-}" = "--self-test" ]; then
   echo "== self-test: a broken alert rule must be refused"
   tmp=$(mktemp -d "$PWD/observability/.selftest.XXXXXX"); trap 'rm -rf "$tmp"' EXIT
+  # mktemp makes the folder private (700); promtool in the container is another
+  # user on a Linux runner and must be able to read it, or it would "refuse"
+  # for the wrong reason.
+  chmod 755 "$tmp"
+  rel="observability/$(basename "$tmp")"
+  # Positive control: a valid rule file in the same place is accepted ...
+  cp observability/prometheus/alerts.yml "$tmp/alerts.yml"; chmod 644 "$tmp/alerts.yml"
+  if promtool "$rel" check rules alerts.yml >/dev/null 2>&1; then echo "a valid copy is accepted"
+  else echo "SELF-TEST FAILED: the valid control file was refused (mount or permissions?)"; fail=1; fi
+  # ... and a broken one is refused, with a syntax complaint.
   printf 'groups:\n  - name: x\n    rules:\n      - alert: Broken\n        expr: sum(\n' > "$tmp/alerts.yml"
-  if promtool "observability/$(basename "$tmp")" check rules alerts.yml >/dev/null 2>&1; then
+  if out=$(promtool "$rel" check rules alerts.yml 2>&1); then
     echo "SELF-TEST FAILED: promtool accepted a broken rule"; fail=1
-  else echo "refused, as it should be"; fi
+  elif echo "$out" | grep -qiE 'parse|syntax|unexpected'; then echo "refused, as it should be"
+  else echo "SELF-TEST FAILED: refused, but not for a syntax error: $out"; fail=1; fi
 fi
 
 if [ $fail -eq 0 ]; then echo "OBSERVABILITY CHECKS PASSED"; else echo "OBSERVABILITY CHECKS FAILED"; fi

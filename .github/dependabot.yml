@@ -23,6 +23,9 @@ updates:
   - package-ecosystem: docker
     directory: /dashboard
     schedule: {interval: weekly}
+  - package-ecosystem: docker
+    directory: /scripts/loadtest
+    schedule: {interval: weekly}
   - package-ecosystem: docker-compose
     directory: /
     schedule: {interval: weekly}

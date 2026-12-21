@@ -28,4 +28,15 @@ D=.github/dependabot.yml
 for eco in gomod pip npm docker docker-compose github-actions terraform; do
   grep -q "package-ecosystem: $eco" "$D" || bad "dependabot does not cover $eco"
 done
+# Every directory with a Dockerfile is watched, so a pinned base image or tool
+# image there does not go stale unnoticed (added with the load test, M4-09).
+for df in $(find . -name Dockerfile -not -path '*/node_modules/*' -not -path './.git/*' | sed 's|^\./||'); do
+  dir=/$(dirname "$df")
+  [ "$dir" = "/." ] && dir=/
+  grep -qE "directory: $dir *\r?\$" "$D" || bad "dependabot does not watch $dir (it has $df)"
+done
+# The checks that guard the observability files and the load test run in CI.
+for need in check-observability.sh loadtest/test-guard.sh loadtest/test_check_run.py check-chart.sh check-terraform.sh check-no-secrets.sh check-workflows.sh scan-images.sh scan-third-party.sh; do
+  grep -q "$need" .github/workflows/ci.yml || bad "ci.yml does not run $need"
+done
 [ $fail -eq 0 ] && echo "WORKFLOW RULES PASSED" || { echo "WORKFLOW RULES FAILED"; exit 1; }
