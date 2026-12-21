@@ -100,7 +100,7 @@ func Check(docs []Doc, defaults bool) []string {
 		}
 	}
 	for service := range composecheck.Allowed {
-		if !seen[service] {
+		if !seen[service] && !slices.Contains(composecheck.Optional, service) {
 			report("no workload for service %s", service)
 		}
 	}

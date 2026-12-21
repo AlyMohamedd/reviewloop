@@ -184,7 +184,88 @@ services:
       api:
         condition: service_started
 
+  # ---- Observability (ticket M4-05) -------------------------------------------
+  # Not started by a plain "docker compose up". Start it with
+  #   docker compose --profile observability up -d
+  # Images are pinned by tag; the only published ports are Prometheus and Grafana,
+  # on 127.0.0.1. Nothing here sends data off this machine.
+
+  prometheus:
+    image: prom/prometheus:v3.5.0
+    profiles: ["observability"]
+    restart: unless-stopped
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --storage.tsdb.retention.time=7d
+    volumes:
+      - ./observability/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./observability/prometheus/alerts.yml:/etc/prometheus/alerts.yml:ro
+      - prometheus-data:/prometheus
+    ports:
+      - "127.0.0.1:9090:9090"
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:9090/-/ready"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  # Receives traces from the gateway and worker and hands them to Tempo.
+  otel-collector:
+    image: otel/opentelemetry-collector:0.130.0
+    profiles: ["observability"]
+    restart: unless-stopped
+    command: ["--config=/etc/otelcol/config.yml"]
+    volumes:
+      - ./observability/otel-collector.yml:/etc/otelcol/config.yml:ro
+    depends_on:
+      - tempo
+
+  # Traces are kept on the container's own disk until it is removed.
+  tempo:
+    image: grafana/tempo:2.8.1
+    profiles: ["observability"]
+    restart: unless-stopped
+    command: ["-config.file=/etc/tempo/config.yml"]
+    volumes:
+      - ./observability/tempo.yml:/etc/tempo/config.yml:ro
+
+  grafana:
+    image: grafana/grafana:12.1.0
+    profiles: ["observability"]
+    restart: unless-stopped
+    environment:
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:-}
+    # Like the other secrets, an empty or "change-me..." password is refused.
+    entrypoint:
+      - /bin/sh
+      - -c
+      - |
+        case "$$GF_SECURITY_ADMIN_PASSWORD" in
+          ""|change-me*)
+            echo "GRAFANA_ADMIN_PASSWORD is empty or still the example value. Set it in .env" >&2
+            exit 1 ;;
+        esac
+        exec /run.sh
+    volumes:
+      - ./observability/grafana/grafana.ini:/etc/grafana/grafana.ini:ro
+      - ./observability/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./observability/grafana/dashboards:/var/lib/grafana/dashboards:ro
+      - grafana-data:/var/lib/grafana
+    ports:
+      - "127.0.0.1:3001:3000"
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:3000/api/health"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    depends_on:
+      prometheus:
+        condition: service_healthy
+
 volumes:
   # Named <project>_redis-data; the project is the folder name by default.
   redis-data:
   postgres-data:
+  prometheus-data:
+  grafana-data:

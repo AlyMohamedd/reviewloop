@@ -601,6 +601,16 @@ Nothing in this section has touched a real cloud account.
 - `.github/workflows/release.yml` builds, scans and pushes the images to `ghcr.io/<owner>` only when a `v*` tag is pushed, and needs no repository secret.
 - What you must do by hand to deploy for real, step by step with costs: [docs/09-deploy.md](docs/09-deploy.md).
 
+## Observability (optional, M4)
+
+A plain `docker compose up` starts none of this. To add Prometheus, Grafana, an OpenTelemetry Collector and Tempo, set `GRAFANA_ADMIN_PASSWORD` in `.env` (your own value; empty or `change-me...` is refused) and run:
+
+```
+docker compose --profile observability up -d --build
+```
+
+Grafana is at http://127.0.0.1:3001 (user `admin`) with the "ReviewLoop" dashboard already loaded; Prometheus is at http://127.0.0.1:9090 with the alert rules of `observability/prometheus/alerts.yml`. The gateway (`:9100`) and worker (`:9101`) metrics ports are reachable inside the Compose network only. Every published port is on 127.0.0.1, nothing leaves your machine, and no label holds a repository, pull request, delivery id or token. `bash scripts/check-observability.sh` checks the configs, runs the rules' unit tests with `promtool` and needs only docker and python. Series and rules: [docs/02-spec.md](docs/02-spec.md); plan: [docs/10-plan-m4.md](docs/10-plan-m4.md).
+
 ## Roadmap
 
 | Milestone | Goal | State |

@@ -27,7 +27,17 @@ var Allowed = map[string][]string{
 	"api": append([]string{"DASHBOARD_TOKEN", "GITHUB_APP_CLIENT_ID", "GITHUB_APP_CLIENT_SECRET",
 		"DASHBOARD_ALLOWED_LOGINS", "SESSION_SECRET"}, database...),
 	"dashboard": {},
+	// The observability profile (M4-05): only Grafana has a secret, its admin password.
+	"prometheus":     {},
+	"otel-collector": {},
+	"tempo":          {},
+	"grafana":        {"GRAFANA_ADMIN_PASSWORD"},
 }
+
+// Optional lists the Compose services that exist only under the "observability"
+// profile (M4-05). They are not part of the application and are deliberately not
+// in the Helm chart: a cluster brings its own monitoring stack.
+var Optional = []string{"prometheus", "otel-collector", "tempo", "grafana"}
 
 // Mounts lists, for a service, the variables that may appear in its volumes and
 // nowhere else: not in its environment. GITHUB_APP_PRIVATE_KEY_PATH names the
@@ -50,7 +60,8 @@ const (
 )
 
 // The name a variable has inside the container, where it differs.
-var renamed = map[string]map[string]string{"redis": {"REDIS_PASSWORD": "REDISCLI_AUTH"}}
+var renamed = map[string]map[string]string{"redis": {"REDIS_PASSWORD": "REDISCLI_AUTH"},
+	"grafana": {"GRAFANA_ADMIN_PASSWORD": "GF_SECURITY_ADMIN_PASSWORD"}}
 
 var reference = regexp.MustCompile(`\$\{?([A-Za-z_][A-Za-z0-9_]*)`)
 

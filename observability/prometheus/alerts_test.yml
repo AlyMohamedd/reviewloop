@@ -1,0 +1,90 @@
+# Unit tests of the alert rules, run by scripts/check-observability.sh with
+# "promtool test rules": made-up series go in, the alerts that must (or must not)
+# fire come out.
+rule_files:
+  - alerts.yml
+
+evaluation_interval: 1m
+
+tests:
+  - interval: 1m
+    name: an entry pending for more than 5 minutes fires after a minute
+    input_series:
+      - series: 'reviewloop_queue_oldest_pending_age_seconds{job="worker"}'
+        values: "0 0 400 400 400 400"
+    alert_rule_test:
+      - eval_time: 2m
+        alertname: ReviewQueueEntryTooOld
+      - eval_time: 5m
+        alertname: ReviewQueueEntryTooOld
+        exp_alerts:
+          - exp_labels: {severity: warning}
+            exp_annotations:
+              summary: A job has been pending for more than 5 minutes
+              description: The oldest pending entry is older than 300 seconds. Workers may be down, stuck or too few.
+
+  - interval: 1m
+    name: a young queue does not alert
+    input_series:
+      - series: 'reviewloop_queue_oldest_pending_age_seconds{job="worker"}'
+        values: "10 20 30 100 200 299"
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: ReviewQueueEntryTooOld
+
+  - interval: 1m
+    name: a dead-lettered job alerts at once
+    input_series:
+      - series: 'reviewloop_worker_jobs_total{job="worker",result="dead_lettered"}'
+        values: "0 0 1 1 1"
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: ReviewJobDeadLettered
+        exp_alerts:
+          - exp_labels: {severity: critical}
+            exp_annotations:
+              summary: A job used up its attempts and was dead-lettered
+              description: Look at the reviews:dead stream and the worker logs; the pull request got no review.
+
+  - interval: 1m
+    name: more than 5 percent of webhooks refused fires, ordinary traffic does not
+    input_series:
+      - series: 'reviewloop_gateway_webhooks_total{job="gateway",outcome="accepted"}'
+        values: "0+90x10"
+      - series: 'reviewloop_gateway_webhooks_total{job="gateway",outcome="enqueue_failed"}'
+        values: "0+10x10"
+    alert_rule_test:
+      - eval_time: 9m
+        alertname: GatewayRefusingWebhooks
+        exp_alerts:
+          - exp_labels: {severity: critical}
+            exp_annotations:
+              summary: More than 5% of webhooks got a 503
+              description: Either Redis could not take the job or the gateway's memory cap was full.
+
+  - interval: 1m
+    name: healthy traffic does not fire the refusal alert
+    input_series:
+      - series: 'reviewloop_gateway_webhooks_total{job="gateway",outcome="accepted"}'
+        values: "0+100x10"
+      - series: 'reviewloop_gateway_webhooks_total{job="gateway",outcome="enqueue_failed"}'
+        values: "0+0x10"
+    alert_rule_test:
+      - eval_time: 9m
+        alertname: GatewayRefusingWebhooks
+
+  - interval: 1m
+    name: a worker that cannot be scraped fires after 2 minutes
+    input_series:
+      - series: 'up{job="worker",instance="worker:9101"}'
+        values: "1 1 0 0 0 0"
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: ReviewLoopTargetDown
+      - eval_time: 5m
+        alertname: ReviewLoopTargetDown
+        exp_alerts:
+          - exp_labels: {severity: critical, job: worker, instance: "worker:9101"}
+            exp_annotations:
+              summary: A gateway or worker cannot be scraped
+              description: Its metrics port did not answer for 2 minutes.
