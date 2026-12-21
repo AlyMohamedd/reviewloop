@@ -26,13 +26,21 @@ func newHandler(redis pinger, queue enqueuer, secret []byte) http.Handler {
 }
 
 func newHandlerWithLimiter(redis pinger, queue enqueuer, secret []byte, limiter *bodyLimiter) http.Handler {
+	return newHandlerWithMetrics(redis, queue, secret, limiter, nil)
+}
+
+// newHandlerWithMetrics is the handler with its metrics; nil means none.
+func newHandlerWithMetrics(redis pinger, queue enqueuer, secret []byte, limiter *bodyLimiter, m *metrics) http.Handler {
 	mux := http.NewServeMux()
+	m.watchLimiter(limiter)
 
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
+		defer m.observeRequest("healthz", time.Now())
 		writeStatus(w, http.StatusOK, "ok")
 	})
 
 	mux.HandleFunc("GET /readyz", func(w http.ResponseWriter, r *http.Request) {
+		defer m.observeRequest("readyz", time.Now())
 		ctx, cancel := context.WithTimeout(r.Context(), readyTimeout)
 		defer cancel()
 		if err := redis.Ping(ctx); err != nil {
@@ -43,18 +51,20 @@ func newHandlerWithLimiter(redis pinger, queue enqueuer, secret []byte, limiter 
 		writeStatus(w, http.StatusOK, "ready")
 	})
 
-	mux.HandleFunc("POST /webhooks/github", webhookHandler(queue, secret, limiter))
+	mux.HandleFunc("POST /webhooks/github", webhookHandler(queue, secret, limiter, m))
 
 	return mux
 }
 
-func webhookHandler(queue enqueuer, secret []byte, limiter *bodyLimiter) http.HandlerFunc {
+func webhookHandler(queue enqueuer, secret []byte, limiter *bodyLimiter, m *metrics) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		defer m.observeRequest("webhook", time.Now())
 		logger := slog.With("delivery_id", r.Header.Get("X-GitHub-Delivery"))
 
 		// A declared length over the limit is refused without reading anything.
 		if r.ContentLength > maxBodyBytes {
 			logger.Warn("webhook rejected", "reason", "body too large")
+			m.outcome("too_large")
 			w.Header().Set("Connection", "close")
 			writeStatus(w, http.StatusRequestEntityTooLarge, "payload_too_large")
 			return
@@ -73,6 +83,7 @@ func webhookHandler(queue enqueuer, secret []byte, limiter *bodyLimiter) http.Ha
 		if !limiter.tryAcquire(weight) {
 			logger.Warn("webhook refused", "reason", "too much request body data in flight",
 				"content_length", r.ContentLength)
+			m.outcome("busy")
 			w.Header().Set("Retry-After", "1")
 			w.Header().Set("Connection", "close")
 			writeStatus(w, http.StatusServiceUnavailable, "busy")
@@ -87,15 +98,18 @@ func webhookHandler(queue enqueuer, secret []byte, limiter *bodyLimiter) http.Ha
 			var tooLarge *http.MaxBytesError
 			if errors.As(err, &tooLarge) {
 				logger.Warn("webhook rejected", "reason", "body too large")
+				m.outcome("too_large")
 				writeStatus(w, http.StatusRequestEntityTooLarge, "payload_too_large")
 				return
 			}
 			logger.Warn("webhook rejected", "reason", "body read failed", "error", err.Error())
+			m.outcome("invalid")
 			writeStatus(w, http.StatusBadRequest, "bad_request")
 			return
 		}
 		if !verifySignature(secret, body, r.Header.Get("X-Hub-Signature-256")) {
 			logger.Warn("webhook rejected", "reason", "missing or invalid signature")
+			m.outcome("bad_signature")
 			writeStatus(w, http.StatusUnauthorized, "unauthorized")
 			return
 		}
@@ -104,28 +118,35 @@ func webhookHandler(queue enqueuer, secret []byte, limiter *bodyLimiter) http.Ha
 			r.Header.Get("X-GitHub-Delivery"), body, time.Now())
 		if err != nil {
 			logger.Warn("webhook rejected", "reason", err.Error())
+			m.outcome("invalid")
 			writeStatus(w, http.StatusBadRequest, "bad_request")
 			return
 		}
 		if ignored != "" {
 			logger.Info("webhook ignored", "reason", ignored)
+			m.outcome("ignored")
 			writeStatus(w, http.StatusOK, "ignored")
 			return
 		}
 
 		ctx, cancel := context.WithTimeout(r.Context(), enqueueTimeout)
 		defer cancel()
+		enqueueStart := time.Now()
 		queued, err := queue.Enqueue(ctx, reviewJob)
+		m.observeEnqueue(enqueueStart)
 		if err != nil {
 			logger.Error("enqueue failed", "error", err.Error())
+			m.outcome("enqueue_failed")
 			writeStatus(w, http.StatusServiceUnavailable, "unavailable")
 			return
 		}
 		if !queued {
 			logger.Info("duplicate delivery")
+			m.outcome("duplicate")
 			writeStatus(w, http.StatusOK, "duplicate")
 			return
 		}
+		m.outcome("accepted")
 		logger.Info("job queued", "repo", reviewJob.Repo,
 			"pr_number", reviewJob.PRNumber, "head_sha", reviewJob.HeadSHA, "action", reviewJob.Action)
 		writeStatus(w, http.StatusAccepted, "queued")

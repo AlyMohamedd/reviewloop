@@ -33,6 +33,10 @@ The gateway never calls GitHub or Claude. It must acknowledge the webhook quickl
 
 Returns 200 when the process is up. GET /readyz returns 200 only if Redis answers a PING, otherwise 503.
 
+### GET /metrics (metrics port only)
+
+Prometheus text format, served on a port of its own (`METRICS_ADDR`, default `:9100`, `off` turns it off), never on port 8080 and never behind the Ingress. Compose does not publish it. Series: `reviewloop_gateway_webhooks_total{outcome}` with outcome one of accepted, duplicate, ignored, bad_signature, too_large, busy, invalid, enqueue_failed; `reviewloop_gateway_request_duration_seconds{route}` (webhook, healthz, readyz); `reviewloop_gateway_enqueue_duration_seconds`; `reviewloop_gateway_body_bytes_in_flight`; Go runtime and process series. Labels come from those fixed sets only: no repository, pull request, delivery id, signature or secret is ever a label. A failure in the metrics code or the metrics port never changes an answer on port 8080.
+
 ## Job contract
 
 Stream entries have one field, "payload", holding JSON:

@@ -12,5 +12,5 @@ COPY --from=build /out/gateway /usr/local/bin/gateway
 # Security fixes published since the base image was built (ticket M3-06).
 RUN apk upgrade --no-cache
 USER 10001:10001
-EXPOSE 8080
+EXPOSE 8080 9100
 ENTRYPOINT ["gateway"]

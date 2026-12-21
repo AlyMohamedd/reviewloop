@@ -539,3 +539,10 @@ Running log of what each Milestone 1 ticket did, decisions made, and anything le
 - New test `gateway/internal/composecheck/redisversion_test.go` fails when any of those files uses another tag than `docker-compose.yml` (written first, seen failing on seven files). Historical notes in docs/ are not checked on purpose.
 - README says which licence terms Redis 8 comes under and that ReviewLoop only runs the unmodified official image.
 - Verified on a copy of the working tree: Go tests, pytest 1124 passed 1 skipped (against the Redis 8 image), dashboard 23 tests and build on node 22, Compose smoke twice, chart, Terraform and workflow checks, Trivy 0 findings; secret scan in the repository. Not run: the kind test (the chart's only change is the image tag; kind is exercised after M4-06).
+
+## M4-02 Gateway metrics
+
+- `gateway/metrics.go`: its own Prometheus registry (client_golang 1.25.0, a new pinned dependency) with `reviewloop_gateway_webhooks_total{outcome}` (8 fixed outcomes), `..._request_duration_seconds{route}` (webhook, healthz, readyz), `..._enqueue_duration_seconds`, `..._body_bytes_in_flight` and the Go and process collectors. Every series of the fixed sets exists from the start.
+- Served by a separate listener on `METRICS_ADDR` (default `:9100`, `off` disables) that serves `/metrics` only; a port that cannot be opened is logged and the gateway runs without metrics. The webhook port has no `/metrics` (404, tested). Compose does not publish 9100, and G-04 is unchanged (no new variable in Compose).
+- Every update is behind a recover, so a broken metrics object cannot change a response (tested by breaking the counters on purpose). Tests: every outcome counted exactly once, refused bodies, enqueue and health routes, no delivery id, repository, commit, signature or secret in the output, the metrics server and its address rules. `newHandler` and the existing tests are unchanged.
+- Existing log lines (which carry `delivery_id` as CLAUDE.md requires) are unchanged; the new code adds no log line with request data.

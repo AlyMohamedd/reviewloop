@@ -23,7 +23,18 @@ func main() {
 	}
 	defer client.Close()
 
-	server := newServer(listenAddr, newHandler(redisPinger{client}, redisQueue{client}, webhookSecret()))
+	// Metrics on their own port. If it cannot be opened the gateway runs
+	// without them: observability never keeps a webhook from being taken.
+	m := newMetrics()
+	if msrv, addr, err := startMetricsServer(metricsAddr(), m); err != nil {
+		slog.Warn("metrics server not started", "error", err.Error())
+	} else if msrv != nil {
+		defer msrv.Close()
+		slog.Info("metrics listening", "addr", addr)
+	}
+
+	server := newServer(listenAddr, newHandlerWithMetrics(redisPinger{client}, redisQueue{client}, webhookSecret(),
+		newBodyLimiter(bodyBudget, smallBody, bodyHeadroom), m))
 	slog.Info("gateway listening", "addr", listenAddr)
 	if err := server.ListenAndServe(); err != nil {
 		slog.Error("server stopped", "error", err.Error())
