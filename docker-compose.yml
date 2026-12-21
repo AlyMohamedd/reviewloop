@@ -19,7 +19,7 @@ x-postgres-password: &postgres-password ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD i
 
 services:
   redis:
-    image: redis:7-alpine
+    image: redis:8-alpine
     environment:
       # redis-cli authenticates with this, so "docker compose exec redis
       # redis-cli ..." and the health check need no password argument.
