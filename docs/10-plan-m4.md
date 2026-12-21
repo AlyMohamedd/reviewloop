@@ -1,6 +1,6 @@
 # 10 Plan: Milestone 4 (observability, autoscaling, load testing, write-up)
 
-Status: **plan only**. Nothing in this document is built yet. The tickets are M4-01 to M4-10 in [03-tickets.md](03-tickets.md).
+Status: **built** on branch `m4-plan`; the record of what was done, measured and left out is in [PROGRESS.md](PROGRESS.md) and [11-writeup.md](11-writeup.md). The tickets are M4-01 to M4-10 in [03-tickets.md](03-tickets.md).
 
 Scope, taken from the README roadmap and the "Not in this milestone" list of [08-plan-m3.md](08-plan-m3.md): metrics and traces (Prometheus, OpenTelemetry, Grafana), autoscaling the worker on queue depth, load testing, and a write-up of what was built and measured. It also holds one small leftover: the Redis version is `7-alpine` in the chart, CI and tests but `8-alpine` in Compose (M4-01).
 

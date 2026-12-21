@@ -333,7 +333,7 @@ Acceptance criteria: `docs/09-deploy.md` lists every manual step (cloud account,
 
 ## Milestone 4: observability, autoscaling, load testing (plan: docs/10-plan-m4.md)
 
-Status: planned, not started. Order as listed. Every ticket keeps the invariants in the plan (dry run default, one comment per pull request, G-04 per-service variables, loopback only, no secret or repository content in metrics, spans or logs, and observability never makes a request fail).
+Status: built on branch m4-plan (see docs/PROGRESS.md for each ticket, with what was and was not verified; the KEDA run on kind and a run on GitHub were not done). Order as built: M4-01, 02, 03, 05, 06, 08, 09, 04, 07, 10. Every ticket keeps the invariants in the plan (dry run default, one comment per pull request, G-04 per-service variables, loopback only, no secret or repository content in metrics, spans or logs, and observability never makes a request fail).
 
 ## M4-01 Redis versions match
 Acceptance criteria:

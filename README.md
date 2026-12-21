@@ -630,8 +630,8 @@ Any number of workers can share the queue: `docker compose up -d --scale worker=
 | M1 | Gateway, queue and one worker, end to end, locally in Docker Compose | Complete |
 | M2 | PostgreSQL, read-only API and a React/TypeScript dashboard | Complete |
 | M2 | GitHub App and GitHub login | Built (M2-GA-1, M2-GA-2); [registering the app is the owner's step](docs/07-github-app-todo.md) |
-| M3 | Terraform, Kubernetes and a CI/CD pipeline | Built and checked offline and on a local kind cluster; [deploying for real is the owner's step](docs/09-deploy.md). Autoscaling on queue depth moves to M4 |
-| M4 | Observability (OpenTelemetry, Prometheus, Grafana), autoscaling on queue depth, load testing and the write-up | Planned, not started: plan in [docs/10-plan-m4.md](docs/10-plan-m4.md), tickets M4-01 to M4-10 in [docs/03-tickets.md](docs/03-tickets.md) |
+| M3 | Terraform, Kubernetes and a CI/CD pipeline | Built and checked offline and on a local kind cluster; [deploying for real is the owner's step](docs/09-deploy.md). Autoscaling on queue depth came in M4 |
+| M4 | Observability (OpenTelemetry, Prometheus, Grafana), autoscaling on queue depth, load testing and the write-up | Built and checked on one laptop (metrics, traces, local Grafana stack, KEDA chart option, load test); not verified on a cluster or on GitHub. Write-up with the measurements: [docs/11-writeup.md](docs/11-writeup.md); plan: [docs/10-plan-m4.md](docs/10-plan-m4.md) |
 
 ## Author
 
