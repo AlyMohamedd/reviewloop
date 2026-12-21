@@ -83,6 +83,12 @@ spec:
         - podSelector:
             matchLabels:
               app.kubernetes.io/name: worker
+        {{- if .Values.autoscaling.enabled }}
+        # KEDA's operator reads the queue depth (autoscaling.enabled).
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ .Values.autoscaling.kedaNamespace | quote }}
+        {{- end }}
       ports:
         - {protocol: TCP, port: 6379}
 ---

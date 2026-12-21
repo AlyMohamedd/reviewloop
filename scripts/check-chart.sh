@@ -60,9 +60,12 @@ step "helm template, production-like values"
 render --set worker.githubApp.enabled=true --set worker.githubApp.appId=12345 --set reviewDryRun=false \
   --set images.registry=registry.example/reviewloop --set images.tag=v1.2.3 --set ingress.className=nginx \
   --set ingress.tlsSecretName=reviewloop-tls --set api.dashboardAllowedLogins=someone \
-  --set metrics.serviceMonitor.enabled=true --set metrics.serviceMonitor.labels.release=prometheus > "$OUT/prod.yaml" || fail=1
+  --set metrics.serviceMonitor.enabled=true --set metrics.serviceMonitor.labels.release=prometheus \
+  --set autoscaling.enabled=true --set autoscaling.maxReplicas=4 > "$OUT/prod.yaml" || fail=1
 render --set networkPolicy.enabled=false --set ingress.enabled=false > "$OUT/minimal.yaml" || fail=1
 if render --set worker.githubApp.enabled=true >/dev/null 2>&1; then echo "an enabled app without an appId must not render"; fail=1; fi
+if render --set autoscaling.enabled=true --set autoscaling.minReplicas=0 >/dev/null 2>&1; then echo "autoscaling to zero must not render"; fail=1; fi
+if render --set autoscaling.enabled=true --set autoscaling.minReplicas=3 --set autoscaling.maxReplicas=2 >/dev/null 2>&1; then echo "a maximum below the minimum must not render"; fail=1; fi
 
 step "kubeconform (strict, Kubernetes $K8S)"
 conform -strict -summary -kubernetes-version "$K8S" -schema-location default -schema-location "$SCHEMAS" "${OUT#$PWD/}/default.yaml" "${OUT#$PWD/}/prod.yaml" "${OUT#$PWD/}/minimal.yaml" || fail=1

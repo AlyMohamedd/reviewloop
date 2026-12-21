@@ -7,7 +7,9 @@ metadata:
   name: worker
   labels: {{- include "rl.labels" (dict "root" . "name" "worker") | nindent 4 }}
 spec:
+  {{- if not .Values.autoscaling.enabled }}
   replicas: {{ .Values.worker.replicas }}
+  {{- end }}
   selector:
     matchLabels:
       app.kubernetes.io/name: worker

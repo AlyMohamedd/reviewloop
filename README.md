@@ -615,6 +615,10 @@ Grafana is at http://127.0.0.1:3001 (user `admin`) with the "ReviewLoop" dashboa
 
 Tracing is off unless `OTEL_EXPORTER_OTLP_ENDPOINT` is set (empty in `.env.example`: nothing is sent anywhere). With the profile running, set it to `http://otel-collector:4318` in `.env` and `docker compose --profile observability up -d`; a webhook then produces one trace across the gateway (`gateway.webhook`, `gateway.enqueue`) and the worker (`worker.job`, and `worker.external_call` for GitHub or Gemini calls), found in Grafana under Explore, data source Tempo. The W3C `traceparent` travels as a second field of the stream entry; an entry without one (older gateway, tracing off) is processed like any other. Spans hold only fixed names and `peer.service` (`github` or `gemini`), `reviewloop.outcome`: never a repository, pull request, delivery id, token or diff. The trace id is added to the job's log lines (`trace_id`) next to the delivery id. A collector that is down never fails or delays a webhook or a job: spans wait in a bounded queue and are dropped. Not wired into the Helm chart's network rules: in a cluster, `tracing.otlpEndpoint` sets the variable but you must also allow the egress yourself ([docs/09-deploy.md](docs/09-deploy.md)).
 
+### Several workers and autoscaling
+
+Any number of workers can share the queue: `docker compose up -d --scale worker=3` works (every job runs once, one comment per pull request, nothing stays pending: tested in `worker/tests/test_multi_worker.py` and with the load test). In a cluster, `autoscaling.enabled=true` in the Helm chart adds a KEDA `ScaledObject` that scales the worker between `minReplicas` (at least 1) and `maxReplicas` on the unread entries of the stream; it needs KEDA installed in the cluster and is off by default.
+
 ### Load test
 
 `bash scripts/loadtest/run.sh smoke` (or `ramp`, `spike`, `soak`, `all`) sends signed made-up webhooks to the gateway on `127.0.0.1` only and checks that every one became exactly one review. See [scripts/loadtest/README.md](scripts/loadtest/README.md). It does not run in CI.

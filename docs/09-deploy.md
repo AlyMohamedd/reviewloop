@@ -99,6 +99,10 @@ ReviewLoop exposes Prometheus metrics (gateway on 9100, worker on 9101; series i
 3. The alert rules and the Grafana dashboard of the local stack are under `observability/`; import them into your own stack. Alert delivery (Alertmanager receivers, paging) is yours.
 4. Nothing here is verified against a real Prometheus: the chart is rendered, validated (including the ServiceMonitor against its CRD schema) and its metrics ports are checked on a local kind cluster; scraping by a real operator is not.
 
+### Autoscaling the worker (optional, needs KEDA)
+
+`autoscaling.enabled=true` renders a KEDA `ScaledObject` and `TriggerAuthentication` for the worker (min 1, never zero; max `autoscaling.maxReplicas`) on the unread entries of the job stream. This chart does not install KEDA: install it first (https://keda.sh), then set `autoscaling.kedaNamespace` to the namespace of its operator (default `keda`), which the NetworkPolicy then lets reach Redis on 6379 and nothing else. Not verified on a cluster: the objects are validated offline against their CRD schemas and by the chart rules; scaling up and down under a real queue was not run. With it on, KEDA owns the replica count. In Terraform: `autoscaling_enabled`, `autoscaling_max_replicas`.
+
 ### Tracing (optional)
 
 `tracing.otlpEndpoint` (Terraform: `tracing_otlp_endpoint`; empty: off) sets `OTEL_EXPORTER_OTLP_ENDPOINT` on the gateway and worker. The chart does not open network egress to a collector: add a NetworkPolicy for your collector's namespace and port, or the spans are dropped (they never block a request or job). Not verified on a cluster.

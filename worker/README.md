@@ -105,7 +105,7 @@ GET only. `/healthz` (`{"status":"ok"}`) needs no token and does not check the d
 
 `metrics.py` serves Prometheus metrics for the worker and the queue on `METRICS_ADDR` (default `:9101`; `off` disables it), `/metrics` only. The `api` service, which runs the same image, starts no metrics server. Series and rules: docs/02-spec.md, "Worker and queue metrics". `tests/test_metrics.py` runs against a real Redis with a fake clock.
 
-`tracing.py` (ticket M4-04) adds OpenTelemetry spans when `OTEL_EXPORTER_OTLP_ENDPOINT` is set and does nothing otherwise: `worker.job` continues the gateway's trace from the stream entry's `traceparent` field, `worker.external_call` wraps each GitHub or Gemini call, and the job's log lines gain `trace_id`. Spans hold fixed names only. `tests/test_tracing.py` uses an in-memory exporter.
+`tracing.py` (ticket M4-04) adds OpenTelemetry spans when `OTEL_EXPORTER_OTLP_ENDPOINT` is set and does nothing otherwise: `worker.job` continues the gateway's trace from the stream entry's `traceparent` field, `worker.external_call` wraps each GitHub or Gemini call, and the job's log lines gain `trace_id`. Spans hold fixed names only. `tests/test_tracing.py` uses an in-memory exporter; `tests/test_multi_worker.py` runs three workers on one group.
 
 ## Reviewers
 

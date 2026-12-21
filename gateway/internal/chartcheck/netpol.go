@@ -22,6 +22,8 @@ var (
 	// Monitoring stands for a pod of the namespace metrics.scrapeNamespace names
 	// (default "monitoring"): Prometheus.
 	Monitoring = Peer{NS: map[string]string{"kubernetes.io/metadata.name": "monitoring"}}
+	// Keda stands for a pod of autoscaling.kedaNamespace (default "keda"): KEDA's operator (M4-07).
+	Keda = Peer{NS: map[string]string{"kubernetes.io/metadata.name": "keda"}}
 )
 
 func pod(name string) Peer { return Peer{Pod: name, NS: inNamespace} }
@@ -178,7 +180,7 @@ func CheckPolicies(docs []Doc) []string {
 	// the allowed list below and in the ports tried: only the monitoring
 	// namespace may reach them.
 	internet := Peer{IP: "140.82.112.3"}
-	sources := map[string]Peer{"ingress-controller": IngressController, "internet": internet, "monitoring": Monitoring}
+	sources := map[string]Peer{"ingress-controller": IngressController, "internet": internet, "monitoring": Monitoring, "keda": Keda}
 	for name := range pods {
 		sources[name] = pod(name)
 	}
@@ -197,6 +199,10 @@ func CheckPolicies(docs []Doc) []string {
 	for _, d := range docs {
 		if d["kind"] == "NetworkPolicy" {
 			have = true
+		}
+		// KEDA's operator reads the queue depth from Redis, and only when a ScaledObject exists.
+		if d["kind"] == "ScaledObject" {
+			allowed["keda>redis:6379/TCP"] = true
 		}
 	}
 	if !have {

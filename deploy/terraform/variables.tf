@@ -92,6 +92,22 @@ variable "metrics_service_monitor" {
   default     = false
 }
 
+variable "autoscaling_enabled" {
+  description = "Scale the worker on queue depth with KEDA (installed separately). Never below one worker."
+  type        = bool
+  default     = false
+}
+
+variable "autoscaling_max_replicas" {
+  description = "Most workers KEDA may run."
+  type        = number
+  default     = 5
+  validation {
+    condition     = var.autoscaling_max_replicas >= 1
+    error_message = "autoscaling_max_replicas must be at least 1."
+  }
+}
+
 variable "tracing_otlp_endpoint" {
   description = "OTLP/HTTP address of a collector for traces. Empty: tracing off. The chart does not open network egress to it."
   type        = string
