@@ -3,7 +3,7 @@ anthropic==2.21.0
 cryptography==51.0.1
 PyJWT==2.15.1
 jsonschema==4.26.0
-psycopg[binary]==3.3.10
+psycopg[binary]==3.3.11
 pytest==9.2.0
 redis==8.2.1
 requests==2.34.2
