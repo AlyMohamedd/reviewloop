@@ -1,9 +1,9 @@
-FROM python:3.12-slim AS build
+FROM python:3.15-slim AS build
 COPY requirements.txt /tmp/requirements.txt
 RUN python -m venv /opt/venv \
     && /opt/venv/bin/pip install --no-cache-dir --disable-pip-version-check -r /tmp/requirements.txt
 
-FROM python:3.12-slim
+FROM python:3.15-slim
 # Security fixes published since the base image was built (ticket M3-06).
 RUN apt-get update \
     && apt-get -y --no-install-recommends upgrade \
