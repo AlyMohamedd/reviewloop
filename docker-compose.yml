@@ -234,7 +234,7 @@ services:
       - ./observability/tempo.yml:/etc/tempo/config.yml:ro
 
   grafana:
-    image: grafana/grafana:12.4.17
+    image: grafana/grafana:13.4.1
     profiles: ["observability"]
     restart: unless-stopped
     environment:
